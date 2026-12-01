@@ -17,6 +17,7 @@ const ALLOWED_PREFIXES = [
   "dashboard",
   "ai",
   "knowledge",
+  "notifications",
 ];
 
 // Browser calls go to the API as the signed-in user, never as the server's own account: the API then

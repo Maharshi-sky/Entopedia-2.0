@@ -1,11 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Bug,
   Check,
   ChevronLeft,
+  FolderOpen,
+  History,
+  Loader2,
+  Save,
+  Trash2,
   ChevronRight,
   FileDown,
   FileText,
@@ -20,7 +25,9 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
-import { builders, EMPTY_SOURCE_DATA, toMarkdown, type Page, type TemplateId } from "./content";
+import { clientApi } from "@/lib/client-api";
+import { builders, toMarkdown, type Page, type SourceData, type TemplateId } from "./content";
+import { exportPdf, exportPptx, fileName } from "./export";
 
 type Template = {
   title: string;
@@ -85,7 +92,29 @@ const templates: Template[] = [
 // Short status steps while the pages are assembled; each names what it reads.
 const STEP_MS = 320;
 
-type Run = { id: TemplateId; step: number; pages: Page[] };
+type Run = { id: TemplateId; step: number; pages: Page[]; title: string; savedId: string | null };
+
+type Saved = {
+  id: string;
+  template_type: TemplateId;
+  title: string;
+  created_at: string;
+  created_by_name: string | null;
+  page_count: number;
+};
+
+/** The API's error message, from a clientApi error ({"error": "..."}). */
+function apiError(error: unknown, fallback: string) {
+  const raw = error instanceof Error ? error.message : "";
+  try {
+    return (JSON.parse(raw) as { error?: string }).error ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const savedDate = (iso: string) =>
+  new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
 function downloadText(filename: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
@@ -239,10 +268,75 @@ function PagePreview({ page, index, total }: { page: Page; index: number; total:
   );
 }
 
-export function DeliverableGenerator() {
+function SavedList({
+  items,
+  error,
+  onOpen,
+  onDelete,
+}: {
+  items: Saved[] | null;
+  error: string | null;
+  onOpen: (id: string) => void;
+  onDelete: (item: Saved) => void;
+}) {
+  return (
+    <Card>
+      <div className="flex items-center gap-2">
+        <History className="size-4 text-brand" strokeWidth={1.75} />
+        <h2 className="text-[0.9375rem] font-semibold text-ink">Saved deliverables</h2>
+        {items && <span className="text-xs text-gray-500">· {items.length}</span>}
+      </div>
+      {error ? (
+        <p className="mt-3 text-sm text-gray-500">{error}</p>
+      ) : items === null ? (
+        <p className="mt-3 flex items-center gap-2 text-sm text-gray-500">
+          <Loader2 className="size-4 animate-spin" /> Loading…
+        </p>
+      ) : items.length === 0 ? (
+        <p className="mt-3 text-sm text-gray-500">
+          Nothing saved yet. Generate a template and click Save to keep it here for the team.
+        </p>
+      ) : (
+        <ul className="mt-3 divide-y divide-line">
+          {items.map((d) => (
+            <li key={d.id} className="flex flex-wrap items-center gap-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[0.9375rem] font-medium text-ink">{d.title}</p>
+                <p className="text-xs text-gray-500">
+                  {d.page_count} pages · {savedDate(d.created_at)}
+                  {d.created_by_name ? ` · ${d.created_by_name}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpen(d.id)}
+                className="flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-[0.8125rem] font-semibold text-ink transition-colors hover:bg-gray-50"
+              >
+                <FolderOpen className="size-3.5" strokeWidth={1.75} /> Open
+              </button>
+              <button
+                type="button"
+                aria-label={`Delete ${d.title}`}
+                onClick={() => onDelete(d)}
+                className="grid size-8 place-items-center rounded-lg text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600"
+              >
+                <Trash2 className="size-4" strokeWidth={1.75} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+export function DeliverableGenerator({ data }: { data: SourceData }) {
   const [run, setRun] = useState<Run | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"PPT" | "PDF" | "save" | null>(null);
+  const [saved, setSaved] = useState<Saved[] | null>(null);
+  const [savedError, setSavedError] = useState<string | null>(null);
   const timers = useRef<number[]>([]);
   const toastTimer = useRef<number | undefined>(undefined);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -255,8 +349,24 @@ export function DeliverableGenerator() {
     [],
   );
 
+  const loadSaved = useCallback(
+    () =>
+      clientApi<{ deliverables: Saved[] }>("/deliverables?limit=30").then(
+        (res) => {
+          setSaved(res.deliverables);
+          setSavedError(null);
+        },
+        (error) => setSavedError(apiError(error, "Saved deliverables couldn't be loaded.")),
+      ),
+    [],
+  );
+
+  useEffect(() => {
+    void loadSaved();
+  }, [loadSaved]);
+
   const ready = templates.filter((t) => !t.locked);
-  const pageCount = (t: Template) => (t.locked ? t.pages : builders[t.id](EMPTY_SOURCE_DATA).length);
+  const pageCount = (t: Template) => (t.locked ? t.pages : builders[t.id](data).length);
   const template = run ? templates.find((t) => t.id === run.id)! : null;
   const stepCount = template ? template.modules.length + 2 : 0;
   const done = run !== null && run.step >= stepCount;
@@ -270,14 +380,73 @@ export function DeliverableGenerator() {
   function generate(t: Template) {
     if (t.locked) return;
     timers.current.forEach(clearTimeout);
-    const pages = builders[t.id](EMPTY_SOURCE_DATA);
+    const pages = builders[t.id](data);
     const steps = t.modules.length + 2;
-    setRun({ id: t.id, step: 0, pages });
+    const date = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+    setRun({ id: t.id, step: 0, pages, title: `${t.title} · ${date}`, savedId: null });
     setPageIndex(0);
     timers.current = Array.from({ length: steps }, (_, i) =>
       window.setTimeout(() => setRun((r) => (r && r.id === t.id ? { ...r, step: i + 1 } : r)), STEP_MS * (i + 1)),
     );
     requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+
+  async function exportAs(format: "PPT" | "PDF") {
+    if (!run) return;
+    setBusy(format);
+    try {
+      await (format === "PPT" ? exportPptx : exportPdf)(run.title, run.pages);
+      notify(`${format} downloaded.`);
+    } catch {
+      notify(`The ${format} couldn't be created. Try again, or download the outline instead.`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function save() {
+    if (!run || run.savedId) return;
+    setBusy("save");
+    try {
+      const res = await clientApi<{ id: string }>("/deliverables", {
+        method: "POST",
+        body: JSON.stringify({ template: run.id, title: run.title, pages: run.pages }),
+      });
+      setRun((r) => (r ? { ...r, savedId: res.id } : r));
+      notify("Saved. The team can reopen it from Saved deliverables.");
+      void loadSaved();
+    } catch (error) {
+      notify(apiError(error, "The deliverable couldn't be saved."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openSaved(id: string) {
+    try {
+      const d = await clientApi<{ id: string; template_type: TemplateId; title: string; pages: Page[] }>(
+        `/deliverables/${id}`,
+      );
+      timers.current.forEach(clearTimeout);
+      const t = templates.find((x) => x.id === d.template_type);
+      setRun({ id: d.template_type, step: t ? t.modules.length + 2 : 0, pages: d.pages, title: d.title, savedId: d.id });
+      setPageIndex(0);
+      requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    } catch (error) {
+      notify(apiError(error, "That deliverable couldn't be opened."));
+    }
+  }
+
+  async function deleteSaved(item: Saved) {
+    if (!window.confirm(`Delete "${item.title}"? This can't be undone.`)) return;
+    try {
+      await clientApi(`/deliverables/${item.id}`, { method: "DELETE" });
+      setSaved((list) => list?.filter((d) => d.id !== item.id) ?? null);
+      setRun((r) => (r?.savedId === item.id ? { ...r, savedId: null } : r));
+      notify("Deleted.");
+    } catch (error) {
+      notify(apiError(error, "That deliverable couldn't be deleted."));
+    }
   }
 
   return (
@@ -307,40 +476,55 @@ export function DeliverableGenerator() {
           <Card>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-lg font-semibold text-ink">{template.title}</h2>
+                <h2 className="text-lg font-semibold text-ink">{run.title}</h2>
                 <p className="mt-0.5 text-xs text-gray-500">
                   {done
-                    ? `${run.pages.length} pages from ${template.modules.join(", ")}.`
+                    ? `${run.pages.length} pages from ${template.modules.join(", ")}.${run.savedId ? " Saved." : ""}`
                     : `Assembling from ${template.modules.length} ${template.modules.length === 1 ? "module" : "modules"}…`}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {done && (
                   <>
+                    <button
+                      type="button"
+                      disabled={busy !== null || run.savedId !== null}
+                      onClick={save}
+                      className="flex items-center gap-1.5 rounded-lg border border-line bg-white px-3.5 py-2 text-[0.875rem] font-semibold text-ink transition-colors hover:bg-gray-50 disabled:opacity-60"
+                    >
+                      {busy === "save" ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : run.savedId ? (
+                        <Check className="size-4 text-brand" strokeWidth={2} />
+                      ) : (
+                        <Save className="size-4" strokeWidth={1.75} />
+                      )}
+                      {run.savedId ? "Saved" : "Save"}
+                    </button>
                     {(["PPT", "PDF"] as const).map((format) => (
                       <button
                         key={format}
                         type="button"
-                        onClick={() =>
-                          notify(`The ${format} export service isn't connected yet, so no file was created. Download the outline instead.`)
-                        }
-                        className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-[0.875rem] font-semibold transition-colors ${
+                        disabled={busy !== null}
+                        onClick={() => exportAs(format)}
+                        className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-[0.875rem] font-semibold transition-colors disabled:opacity-60 ${
                           format === "PPT"
                             ? "bg-brand text-white hover:bg-brand/90"
                             : "border border-line bg-white text-ink hover:bg-gray-50"
                         }`}
                       >
-                        <FileDown className="size-4" strokeWidth={1.75} />
+                        {busy === format ? (
+                          <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                          <FileDown className="size-4" strokeWidth={1.75} />
+                        )}
                         Export {format}
                       </button>
                     ))}
                     <button
                       type="button"
                       onClick={() => {
-                        downloadText(
-                          `${template.id}.md`,
-                          toMarkdown(template.title, run.pages),
-                        );
+                        downloadText(fileName(run.title, "md"), toMarkdown(run.title, run.pages));
                         notify("Outline downloaded with sources.");
                       }}
                       className="flex items-center gap-1.5 rounded-lg border border-line bg-white px-3.5 py-2 text-[0.875rem] font-semibold text-ink transition-colors hover:bg-gray-50"
@@ -419,6 +603,8 @@ export function DeliverableGenerator() {
           </Card>
         </div>
       )}
+
+      <SavedList items={saved} error={savedError} onOpen={openSaved} onDelete={deleteSaved} />
 
       {toast && (
         <div

@@ -49,6 +49,25 @@ function parseIngredients(active: string): string[] {
   return [cleaned];
 }
 
+// A variant is picked by its pack-size label, so repeated labels (two Amazon listings both "Pack of 2")
+// get the price added, or a number. The API does the same; this covers data from anywhere else.
+function uniqueVariantLabels(variants: ProductVariant[]): ProductVariant[] {
+  const counts = new Map<string, number>();
+  for (const v of variants) {
+    const label = v.pack_size || "Standard";
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const seen = new Set<string>();
+  return variants.map((v) => {
+    let label = v.pack_size || "Standard";
+    if ((counts.get(label) ?? 0) > 1 && typeof v.price === "number") label = `${label} · ₹${v.price}`;
+    const base = label;
+    for (let n = 2; seen.has(label); n++) label = `${base} (${n})`;
+    seen.add(label);
+    return { ...v, pack_size: label };
+  });
+}
+
 // Helper to format backend DB rows into frontend Product type with variants support
 function mapDbProductToClient(p: any): ExtendedProduct {
   let claimsList: string[] = [];
@@ -60,7 +79,7 @@ function mapDbProductToClient(p: any): ExtendedProduct {
     claimsList = p.claims.split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean);
   }
 
-  const defaultVariants: ProductVariant[] = p.variants || [
+  const defaultVariants: ProductVariant[] = Array.isArray(p.variants) && p.variants.length ? uniqueVariantLabels(p.variants) : [
     {
       pack_size: p.pack_available || p.pack_size || "Standard",
       price: Number(p.price) || 0,

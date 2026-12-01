@@ -18,9 +18,11 @@ from app.db.connection import db  # noqa: E402
 from app.db.redis_client import redis  # noqa: E402
 from app.middleware.auth import require_module  # noqa: E402
 from app.news.scheduler import start_news_jobs  # noqa: E402
+from app.papers.scheduler import start_paper_jobs  # noqa: E402
+from app.deals.scheduler import start_deal_jobs  # noqa: E402
 from app.routes import (  # noqa: E402
     admin_routes, ai_routes, audit_routes, auth_routes, claim_routes, competitor_routes,
-    dashboard_routes, knowledge_routes, news_routes, papers_routes, patent_routes, pest_vision_routes,
+    dashboard_routes, deals_routes, deliverable_routes, notifications_routes, knowledge_routes, news_routes, papers_routes, patent_routes, pest_vision_routes,
     regulatory_routes, user_routes,
 )
 from app.utils.logger import logger  # noqa: E402
@@ -52,6 +54,16 @@ async def lifespan(app: FastAPI):
             await start_news_jobs()
         except Exception as error:  # noqa: BLE001
             logger.error(f"News jobs could not start: {error}")
+
+        try:
+            await start_paper_jobs()
+        except Exception as error:  # noqa: BLE001
+            logger.error(f"Paper jobs could not start: {error}")
+
+        try:
+            await start_deal_jobs()
+        except Exception as error:  # noqa: BLE001
+            logger.error(f"Deal jobs could not start: {error}")
 
         yield
     finally:
@@ -130,6 +142,9 @@ app.include_router(claim_routes.router, prefix="/api/claims", dependencies=_for(
 app.include_router(pest_vision_routes.router, prefix="/api/pest-vision", dependencies=_for("pest-vision"))
 app.include_router(papers_routes.router, prefix="/api/papers", dependencies=_for("competitor-intelligence", "knowledge-hub"))
 app.include_router(knowledge_routes.router, prefix="/api/knowledge", dependencies=_for("knowledge-hub"))
+app.include_router(deals_routes.router, prefix="/api/deals", dependencies=_for("deals-investments"))
+app.include_router(notifications_routes.router, prefix="/api/notifications")
+app.include_router(deliverable_routes.router, prefix="/api/deliverables", dependencies=_for("deliverables"))
 app.include_router(ai_routes.router, prefix="/api/ai")
 app.include_router(admin_routes.router, prefix="/api/admin")
 app.include_router(audit_routes.router, prefix="/api/audit")

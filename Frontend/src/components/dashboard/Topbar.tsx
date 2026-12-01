@@ -1,4 +1,5 @@
-import { Bell, Menu, Search, Sparkles } from "lucide-react";
+import { Menu, Search, Sparkles } from "lucide-react";
+import { NotificationBell } from "./NotificationBell";
 
 export function Topbar({ onMenu }: { onMenu: () => void }) {
   return (
@@ -22,16 +23,7 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
       </label>
 
       <div className="flex shrink-0 items-center gap-3 sm:gap-5">
-        <button
-          type="button"
-          aria-label="Notifications, 2 unread"
-          className="relative text-white/80 transition-colors hover:text-white"
-        >
-          <Bell className="size-5" strokeWidth={1.75} />
-          <span className="absolute -top-1.5 -right-1.5 grid size-4 place-items-center rounded-full bg-red-500 text-[0.75rem] font-bold text-white">
-            2
-          </span>
-        </button>
+        <NotificationBell />
         <button
           type="button"
           aria-label="Ask Entopedia"

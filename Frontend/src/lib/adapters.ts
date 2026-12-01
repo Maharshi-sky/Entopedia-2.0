@@ -1,7 +1,8 @@
 import "server-only";
 import type { Metric, Momentum, NewsFlow, Signal } from "@/data/dashboard";
 import type { Article, Category, NewsKind } from "@/data/news";
-import type { CompetitorProfile, Patent, WhiteSpace, Product } from "@/data/competitors";
+import type { CompetitorProfile, Paper, Patent, WhiteSpace, Product } from "@/data/competitors";
+import { dealStatuses, dealTypes, segments, type Deal, type DealStatus, type DealType, type Segment } from "@/data/deals";
 import type { Active, ActiveStatus, Risk } from "@/data/regulatory";
 import type { Pest, PestType } from "@/data/pests";
 import type { AuditEntry } from "@/data/audit";
@@ -225,6 +226,62 @@ export function toArticles(raw: unknown): Article[] {
 // ── Competitor intelligence ──────────────────────────────────────────────
 
 /** GET /competitor → CompetitorProfile[] */
+// GET /deals: deals found in Google News and read by the AI (Backend/py/app/deals). Amounts stay in the
+// currency they were reported in (US$ millions or rupees crore); the page converts with yearly averages.
+export function toDeals(raw: unknown): Deal[] {
+  return rows(raw, "data").flatMap((d): Deal[] => {
+    const type = str(d.deal_type) as DealType;
+    const segment = str(d.segment) as Segment;
+    if (!dealTypes.includes(type) || !segments.includes(segment)) return [];
+    const sources = arr<Row>(d.sources)
+      .filter((s) => typeof s?.url === "string")
+      .map((s) => ({ source: str(s.source, "Unknown outlet"), url: str(s.url), published: str(s.published) || undefined }));
+    const amount = d.amount === null || d.amount === undefined ? null : num(d.amount);
+    const stake = d.stake_percent === null || d.stake_percent === undefined ? null : num(d.stake_percent);
+    return [{
+      id: str(d.id),
+      date: str(d.deal_date).slice(0, 10),
+      type,
+      company: str(d.company),
+      headline: str(d.headline),
+      amount: d.currency === "USD" ? amount : null,
+      amountInr: d.currency === "INR" ? amount : null,
+      stakePercent: stake,
+      stage: str(d.stage, "—"),
+      segment,
+      investors: arr(d.counterparties).map(String),
+      region: str(d.region, "—"),
+      source: sources[0]?.source ?? "—",
+      url: sources[0]?.url,
+      sources,
+      status: dealStatuses.includes(str(d.status) as DealStatus) ? (str(d.status) as DealStatus) : null,
+    }];
+  });
+}
+
+// GET /papers: reviewed, relevant papers from OpenAlex (Backend/py/app/papers).
+export function toPapers(raw: unknown): Paper[] {
+  return rows(raw, "data").map((p) => ({
+    id: str(p.id),
+    title: str(p.title),
+    journal: str(p.journal, "—"),
+    year: num(p.year),
+    summary: str(p.summary) || str(p.abstract).slice(0, 300),
+    insight: str(p.insight),
+    theme: str(p.theme, "Other"),
+    confidence: num(p.relevance),
+    authors: arr(p.authors).map(String),
+    publisher: str(p.publisher) || undefined,
+    publishedDate: str(p.published_date) || undefined,
+    url: str(p.url) || undefined,
+    doi: str(p.doi) || undefined,
+    openAccess: p.open_access === true,
+    citedBy: num(p.cited_by),
+    pests: arr(p.pests).map(String),
+    actives: arr(p.actives).map(String),
+  }));
+}
+
 export function toCompetitorProfiles(raw: unknown): CompetitorProfile[] {
   return rows(raw, "data").map((c) => ({
     name: str(c.name),

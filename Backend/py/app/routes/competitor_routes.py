@@ -8,6 +8,40 @@ from app.utils.logger import logger
 
 router = APIRouter()
 
+
+def unique_variant_labels(variants):
+    """Give every variant of a product its own pack-size label.
+
+    Some products list two Amazon listings with the same pack size (e.g. two "Pack of 2" at different
+    prices). The Product Library picks a variant by its label, so a repeated label hides the second one.
+    Repeats get the price added ("Pack of 2 · ₹507"), or a number when there is no price ("45ml x 3 (2)").
+    """
+    if not isinstance(variants, list):
+        return variants
+    counts: dict[str, int] = {}
+    for v in variants:
+        if isinstance(v, dict):
+            label = str(v.get("pack_size") or "Standard")
+            counts[label] = counts.get(label, 0) + 1
+    seen: set[str] = set()
+    out = []
+    for v in variants:
+        if not isinstance(v, dict):
+            out.append(v)
+            continue
+        label = str(v.get("pack_size") or "Standard")
+        if counts.get(label, 0) > 1:
+            price = v.get("price")
+            if isinstance(price, (int, float)) and not isinstance(price, bool):
+                label = f"{label} · ₹{price:g}"
+        n, base = 2, label
+        while label in seen:
+            label = f"{base} ({n})"
+            n += 1
+        seen.add(label)
+        out.append({**v, "pack_size": label})
+    return out
+
 # =========================================================================
 # PUBLIC PRODUCT LIBRARY ROUTES (Accessible via /api/competitor/products)
 # =========================================================================
@@ -32,6 +66,8 @@ async def list_products(brand: str | None = None, format: str | None = None, act
         query += " ORDER BY created_at DESC"
 
         products = await db.query_many(query, params)
+        for p in products:
+            p["variants"] = unique_variant_labels(p.get("variants"))
         return products
     except Exception as error:  # noqa: BLE001
         logger.error(f"Error fetching competitor products: {error}")

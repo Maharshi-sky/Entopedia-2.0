@@ -139,7 +139,19 @@ export type Paper = {
   summary: string;
   insight: string;
   theme: string;
+  /** AI relevance to the team, 0-100 (API papers); a fixed score on the samples. */
   confidence: number;
+  // From the API (OpenAlex); absent on the samples.
+  id?: string;
+  authors?: string[];
+  publisher?: string;
+  publishedDate?: string;
+  url?: string;
+  doi?: string;
+  openAccess?: boolean;
+  citedBy?: number;
+  pests?: string[];
+  actives?: string[];
 };
 
 export const papers: Paper[] = [

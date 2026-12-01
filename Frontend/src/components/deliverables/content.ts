@@ -1,4 +1,4 @@
-import { AS_OF, disclosed, formatDate, inWindow, money, windows } from "@/components/deals/deals";
+import { disclosed, formatDate, inWindow, money, todayIso, windows } from "@/components/deals/deals";
 import { crossTab, deriveRecords, groupBy } from "@/components/patent-analyser/analysis";
 import { resolveColumns } from "@/components/patent-analyser/columns";
 import { analyserStore } from "@/components/patent-analyser/store";
@@ -121,7 +121,7 @@ function paperDigest(data: SourceData = EMPTY_SOURCE_DATA): Page[] {
       title: "Cover & key takeaways",
       points: papers.length
         ? [
-            `${plural(papers.length, "paper")} reviewed across ${plural(new Set(papers.map((p) => p.theme)).size, "theme")}; average source confidence ${avg}%.`,
+            `${plural(papers.length, "paper")} reviewed across ${plural(new Set(papers.map((p) => p.theme)).size, "theme")}; average relevance ${avg}%.`,
             ...papers.map((p) => p.insight),
           ]
         : ["No papers are available in the current source set."],
@@ -201,7 +201,7 @@ function quarterlyDeck(data: SourceData = EMPTY_SOURCE_DATA): Page[] {
   const pages: Page[] = [
     {
       title: "Cover",
-      points: [`Quarterly landscape review · as of ${formatDate(AS_OF)}`, "Patents · competitors · deals · regulatory · claims"],
+      points: [`Quarterly landscape review · as of ${formatDate(todayIso())}`, "Patents · competitors · deals · regulatory · claims"],
       sources: [],
     },
     {
@@ -286,7 +286,7 @@ export const builders: Record<TemplateId, (data?: SourceData) => Page[]> = {
 export function toMarkdown(title: string, pages: Page[]) {
   return [
     `# ${title}`,
-    `_Assembled ${formatDate(AS_OF)} from Entopedia module data._`,
+    `_Assembled ${formatDate(todayIso())} from Entopedia module data._`,
     ...pages.map((p, i) =>
       [
         `## ${i + 1}. ${p.title}`,
