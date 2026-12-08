@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { connection } from "next/server";
 import { NewsFeed } from "@/components/news/NewsFeed";
 import { NewsRefresh } from "@/components/news/NewsRefresh";
+import { backendUrl } from "@/lib/api-base";
 import { firstNewsPage } from "@/lib/news-data";
 import { verifyJwt } from "@/lib/jwt";
 import { DEMO_SESSION, SESSION_COOKIE } from "@/lib/session";
@@ -15,7 +16,7 @@ export const metadata: Metadata = {
 /** The refresh needs the API and an admin token (the API checks the role too). */
 async function canRefreshNews(): Promise<boolean> {
   const secret = process.env.ENTOPEDIA_JWT_SECRET;
-  if (!process.env.ENTOPEDIA_API_URL || !secret) return false;
+  if (!backendUrl() || !secret) return false;
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token || token === DEMO_SESSION) return false;
   // verifyJwt reads the clock for the expiry check, so this must run per request, not at prerender.

@@ -13,5 +13,12 @@ export function roleAllows(pathname: string, role: string): boolean {
 }
 
 export function safeNext(next: unknown): string {
-  return typeof next === "string" && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+  // Only paths on this site: "//host" and "/\host" (browsers read the backslash as a slash) would leave it.
+  return typeof next === "string" &&
+    next.startsWith("/") &&
+    !next.startsWith("//") &&
+    !next.includes("\\") &&
+    ![...next].some((c) => c.charCodeAt(0) < 32)
+    ? next
+    : "/";
 }

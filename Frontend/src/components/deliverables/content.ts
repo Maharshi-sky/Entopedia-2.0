@@ -23,6 +23,8 @@ export type SourceData = {
   actives: Active[];
   articles: Article[];
   deals: Deal[];
+  /** Today (YYYY-MM-DD), from the server: reading the clock while rendering stops the page from prerendering. */
+  asOf?: string;
 };
 
 export const EMPTY_SOURCE_DATA: SourceData = {
@@ -186,7 +188,8 @@ function teardown(data: SourceData = EMPTY_SOURCE_DATA): Page[] {
 
 function quarterlyDeck(data: SourceData = EMPTY_SOURCE_DATA): Page[] {
   const { patents, products, actives, articles, deals } = data;
-  const quarter = deals.filter((d) => inWindow(d, windows("90D").current));
+  const asOf = data.asOf ?? todayIso();
+  const quarter = deals.filter((d) => inWindow(d, windows("90D", asOf).current));
   const largest = quarter.slice().sort((a, b) => (b.amount ?? 0) - (a.amount ?? 0)).slice(0, 3);
   const regulatoryNews = articles.filter((a) => a.category === "Regulatory");
   const productNews = articles.filter((a) => a.category === "Product" || a.category === "Industry");
@@ -201,7 +204,7 @@ function quarterlyDeck(data: SourceData = EMPTY_SOURCE_DATA): Page[] {
   const pages: Page[] = [
     {
       title: "Cover",
-      points: [`Quarterly landscape review · as of ${formatDate(todayIso())}`, "Patents · competitors · deals · regulatory · claims"],
+      points: [`Quarterly landscape review · as of ${formatDate(asOf)}`, "Patents · competitors · deals · regulatory · claims"],
       sources: [],
     },
     {

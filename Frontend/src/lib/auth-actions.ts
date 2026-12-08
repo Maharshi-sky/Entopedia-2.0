@@ -28,6 +28,11 @@ export async function signIn(_prev: SignInState, formData: FormData): Promise<Si
   };
 
   if (!backendUrl()) {
+    if (process.env.NODE_ENV === "production") {
+      console.error("Sign-in: ENTOPEDIA_API_URL is not set, so nobody can sign in.");
+      return { error: "Sign-in is not set up on this server yet. Contact your administrator.", email };
+    }
+    // Development without an API: sample-data mode, any email and password.
     store.set(SESSION_COOKIE, DEMO_SESSION, { ...base, ...(remember ? { maxAge: REMEMBER_SECONDS } : {}) });
     redirect(next);
   }
@@ -39,7 +44,14 @@ export async function signIn(_prev: SignInState, formData: FormData): Promise<Si
         ? "Incorrect email or password."
         : result.status === 403
           ? "This account is disabled. Contact your administrator."
-          : `Sign-in failed (status ${result.status}: ${result.error || "unreachable"} — target: ${backendUrl()})`;
+          : result.status === 429
+            ? result.error || "Too many failed sign-ins. Try again in a few minutes."
+            : process.env.NODE_ENV === "production"
+              ? "Sign-in is unavailable right now. Try again in a minute."
+              : `Sign-in failed (status ${result.status}: ${result.error || "unreachable"} — target: ${backendUrl()})`;
+    if (result.status !== 401 && result.status !== 403 && result.status !== 429) {
+      console.error(`Sign-in failed: status ${result.status}: ${result.error || "unreachable"} (API ${backendUrl()})`);
+    }
     return { error, email };
   }
 

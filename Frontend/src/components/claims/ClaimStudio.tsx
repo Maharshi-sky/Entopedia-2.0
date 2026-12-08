@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
-import { ChevronDown, CloudUpload, Sparkles, X, ShieldAlert, CheckCircle2, AlertTriangle, AlertOctagon } from "lucide-react";
+import { ChevronDown, CloudUpload, Sparkles, X, CheckCircle2, AlertTriangle, AlertOctagon } from "lucide-react";
 import { clientApi } from "@/lib/client-api";
 
 const geographies = [

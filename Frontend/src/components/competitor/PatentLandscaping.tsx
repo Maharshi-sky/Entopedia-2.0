@@ -43,6 +43,18 @@ function LandscapeReport() {
   );
 }
 
+/** A patent as GET /patent returns it (older rows may use the alternative field names). */
+type PatentRow = {
+  patent_number?: string;
+  publication_number?: string;
+  title?: string;
+  format?: string;
+  filer?: string;
+  filing_date?: string;
+  threat_score?: number | string;
+  active_ingredients?: string[];
+};
+
 export function PatentLandscaping({ patents: initialPatents }: { patents?: Patent[] }) {
   const [patentList, setPatentList] = useState<Patent[]>(initialPatents || []);
 
@@ -51,24 +63,18 @@ export function PatentLandscaping({ patents: initialPatents }: { patents?: Paten
     if (!initialPatents || initialPatents.length === 0) {
       async function loadLivePatents() {
         try {
-          const res = await clientApi<{ data: any[] }>("/patent");
+          const res = await clientApi<{ data: PatentRow[] }>("/patent");
           if (res.data && res.data.length > 0) {
+            // The same shape as the server's toPatents (lib/adapters.ts, server-only).
             const mapped: Patent[] = res.data.map((p) => ({
-              id: p.publication_number || p.id,
-              number: p.publication_number || p.number || p.id,
-              title: p.title,
-              competitor: p.filer || "Unknown Assignee",
-              assignee: p.filer || "Unknown Assignee",
-              filingDate: p.filing_date ? new Date(p.filing_date).toISOString().slice(0, 10) : "2024-01-01",
-              filed: p.filing_date ? new Date(p.filing_date).toISOString().slice(0, 10) : "2024-01-01",
-              status: p.status || "Active",
-              active: p.active ?? (p.status?.toLowerCase() === "active"),
-              threatScore: p.threat_score || 70,
-              technology: p.technology || "Unspecified",
-              maturity: p.maturity ?? p.threat_score ?? 70,
-              abstract: p.abstract || p.title,
-              activeIngredients: p.active_ingredients || [],
-              targetPests: p.target_pests || [],
+              number: p.patent_number || p.publication_number || "",
+              assignee: p.filer || "—",
+              active: p.active_ingredients?.[0] ?? "—",
+              technology: p.title || p.format || "—",
+              filed: (p.filing_date || "").slice(0, 10),
+              // The patents table has no grant status yet; every record reads as Pending until it does.
+              status: "Pending",
+              maturity: Math.round((Number(p.threat_score) || 0) * 100),
             }));
             setPatentList(mapped);
           }

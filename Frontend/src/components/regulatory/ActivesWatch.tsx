@@ -67,6 +67,14 @@ function summaryOf(a: Active) {
   return `${a.name} — ${a.status}. Markets: ${a.markets}. Max conc. ${a.maxConc}. Formats: ${a.formats}. Patent cliff: ${a.patentCliff}. Risk: ${a.risk}.`;
 }
 
+/** An active as GET /regulatory/actives/directory returns it. */
+type ActiveRow = {
+  name: string;
+  regulatory_status?: string;
+  formats?: string[] | string;
+  hazard_class?: string;
+};
+
 export function ActivesWatch({ actives: initialActives }: { actives?: Active[] }) {
   const [rows, setRows] = useState<Active[]>(initialActives || []);
   const [query, setQuery] = useState("");
@@ -84,7 +92,7 @@ export function ActivesWatch({ actives: initialActives }: { actives?: Active[] }
     if (!initialActives || initialActives.length === 0) {
       async function loadLiveActives() {
         try {
-          const res = await clientApi<{ data: any[] }>("/regulatory/actives/directory?market=India");
+          const res = await clientApi<{ data: ActiveRow[] }>("/regulatory/actives/directory?market=India");
           if (res.data && res.data.length > 0) {
             const mapped: Active[] = res.data.map((item) => ({
               name: item.name,
