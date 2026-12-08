@@ -133,6 +133,32 @@ async def fetch_with_fallback(url: str) -> tuple[Page, str]:
         return await zyte_get(url), "zyte"
 
 
+async def download(url: str, timeout_ms: int = 180_000) -> tuple[bytes, dict[str, str], str]:
+    """A file (PDF, spreadsheet, CSV, JSON) as bytes, with its response headers and how it was fetched
+    ("direct" | "zyte"). Direct first; through Zyte when the site refuses and a Zyte key is set."""
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout_ms / 1000) as client:
+            response = await client.get(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "en"})
+        if response.status_code >= 400:
+            raise HttpError(response.status_code, url)
+        return response.content, {k.lower(): v for k, v in response.headers.items()}, "direct"
+    except Exception as error:  # noqa: BLE001
+        if not (isinstance(error, HttpError) or is_temporary(error)) or not zyte_configured():
+            raise
+    auth = base64.b64encode(f"{os.getenv('ZYTE_API_KEY')}:".encode()).decode()
+    async with httpx.AsyncClient(timeout=timeout_ms / 1000) as client:
+        response = await client.post(
+            "https://api.zyte.com/v1/extract",
+            headers={"Authorization": f"Basic {auth}", "Content-Type": "application/json"},
+            json={"url": url, "httpResponseBody": True, "httpResponseHeaders": True},
+        )
+    if response.status_code >= 400:
+        raise HttpError(response.status_code, url)
+    data = response.json()
+    headers = {h["name"].lower(): h["value"] for h in data.get("httpResponseHeaders") or []}
+    return base64.b64decode(data.get("httpResponseBody") or ""), headers, "zyte"
+
+
 async def sleep(ms: int) -> None:
     await asyncio.sleep(ms / 1000)
 

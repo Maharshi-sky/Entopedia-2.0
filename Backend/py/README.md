@@ -29,6 +29,8 @@ app/
   routes/              one module per original *.routes.ts file
   services/            ai, cache, notification, analytics, amazon scraper, queue, search
   news/                Google News scraper, classifier, image lookup/proxy, store, refresh, scheduler, cli
+  competitor/          Product Library: Amazon / pack-photo drafts (Groq vision), bulk import, parent companies
+  regulatory/          Ingredients Watch (ingredients/) and Registration Radar (radar/): official registers by country
   migrations/          run.py / seed.py (apply the SQL files in migrations_sql/)
   utils/               logger.py, range.py
   websocket/socket.py  Socket.IO mirror of the original websocket/socket.ts (not wired into main.py, as in the original)

@@ -20,6 +20,7 @@ from app.middleware.auth import require_module  # noqa: E402
 from app.news.scheduler import start_news_jobs  # noqa: E402
 from app.papers.scheduler import start_paper_jobs  # noqa: E402
 from app.deals.scheduler import start_deal_jobs  # noqa: E402
+from app.regulatory.scheduler import start_regulatory_jobs  # noqa: E402
 from app.routes import (  # noqa: E402
     admin_routes, ai_routes, audit_routes, auth_routes, claim_routes, competitor_routes,
     dashboard_routes, deals_routes, deliverable_routes, notifications_routes, knowledge_routes, news_routes, papers_routes, patent_routes, pest_vision_routes,
@@ -78,6 +79,11 @@ async def lifespan(app: FastAPI):
             await start_deal_jobs()
         except Exception as error:  # noqa: BLE001
             logger.error(f"Deal jobs could not start: {error}")
+
+        try:
+            await start_regulatory_jobs()
+        except Exception as error:  # noqa: BLE001
+            logger.error(f"Regulatory jobs could not start: {error}")
 
         spawn(_reindex_knowledge())
 

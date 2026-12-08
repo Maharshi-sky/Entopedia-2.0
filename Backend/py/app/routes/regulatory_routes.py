@@ -2,9 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.db.connection import db
 from app.middleware.auth import get_current_user
+from app.regulatory.ingredients.router import router as ingredients_router
+from app.regulatory.radar.router import router as radar_router
 from app.utils.logger import logger
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
+# Ingredients Watch and Registration Radar (app/regulatory/)
+router.include_router(ingredients_router, prefix="/ingredients")
+router.include_router(radar_router, prefix="/radar")
 
 _FALLBACK_ACTIVES = [
     {
@@ -156,3 +161,23 @@ async def list_actives(market: str | None = None, active_ingredient: str | None 
     except Exception as error:  # noqa: BLE001
         logger.error(f"Regulations error: {error}")
         raise HTTPException(status_code=500, detail="Failed to fetch regulations")
+
+
+@router.get("/market/{market}")
+async def market_regulations(market: str):
+    rows = await db.query_many("SELECT * FROM regulations WHERE market ILIKE $1 ORDER BY active_ingredient", [market])
+    return {"market": market, "data": rows, "total": len(rows)}
+
+
+@router.get("/active/{active_id}")
+async def active_detail(active_id: str):
+    try:
+        active = await db.query_one("SELECT * FROM actives WHERE id::text = $1", [active_id])
+    except Exception:  # noqa: BLE001 -- no actives table on this database
+        active = None
+    name = (active or {}).get("name")
+    regulations = await db.query_many(
+        "SELECT * FROM regulations WHERE active_id::text = $1 OR ($2::text IS NOT NULL AND active_ingredient ILIKE $2)",
+        [active_id, name],
+    )
+    return {"active": active, "regulations": regulations}
