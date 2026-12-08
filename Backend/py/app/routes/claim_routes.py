@@ -3,6 +3,7 @@ from datetime import datetime, UTC
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from app.db.connection import db
 from app.middleware.auth import get_current_user
 from app.utils.logger import logger
 
@@ -141,3 +142,17 @@ async def evidence_matrix():
     except Exception as error:  # noqa: BLE001
         logger.error(f"Evidence matrix error: {error}")
         raise HTTPException(status_code=500, detail="Failed to fetch evidence matrix")
+
+
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
+# Last, so the fixed paths above (/evidence-matrix) are matched first.
+@router.get("/{claim_id}")
+async def claim_detail(claim_id: str):
+    if not _UUID.match(claim_id):
+        raise HTTPException(status_code=404, detail="Claim not found")
+    claim = await db.query_one("SELECT * FROM product_claims WHERE id = $1", [claim_id])
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    return claim

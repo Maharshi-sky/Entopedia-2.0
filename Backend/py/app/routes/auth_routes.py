@@ -1,5 +1,7 @@
 import re
+import time
 import uuid
+from collections import defaultdict, deque
 
 import bcrypt
 import jwt
@@ -46,6 +48,48 @@ class RefreshBody(BaseModel):
     token: str | None = None
 
 
+# ── Failed sign-in limit ─────────────────────────────────────────────────────
+# Wrong passwords are counted per email and per client address over a window; past the limit, sign-in for that
+# email (or from that address) waits until the window moves on. Kept in memory, per API process.
+
+FAIL_WINDOW_S = 15 * 60
+MAX_FAILS_PER_EMAIL = 5
+MAX_FAILS_PER_ADDRESS = 30
+_fails: dict[str, deque] = defaultdict(deque)
+
+
+def _client_address(request: Request) -> str:
+    # Behind a hosting proxy the caller's address is the first X-Forwarded-For entry.
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    return forwarded or (request.client.host if request.client else "unknown")
+
+
+def _recent(key: str) -> deque:
+    stamps, cutoff = _fails[key], time.monotonic() - FAIL_WINDOW_S
+    while stamps and stamps[0] < cutoff:
+        stamps.popleft()
+    if not stamps:
+        _fails.pop(key, None)
+        return deque()
+    return stamps
+
+
+def _locked_for(email: str, address: str) -> int:
+    """Seconds until sign-in may be tried again (0 when it may be tried now)."""
+    waits = []
+    for key, limit in ((f"email:{email}", MAX_FAILS_PER_EMAIL), (f"addr:{address}", MAX_FAILS_PER_ADDRESS)):
+        stamps = _recent(key)
+        if len(stamps) >= limit:
+            waits.append(int(stamps[0] + FAIL_WINDOW_S - time.monotonic()) + 1)
+    return max(waits, default=0)
+
+
+def _record_failure(email: str, address: str) -> None:
+    now_s = time.monotonic()
+    _fails[f"email:{email}"].append(now_s)
+    _fails[f"addr:{address}"].append(now_s)
+
+
 @router.post("/register", status_code=201)
 async def register(body: RegisterBody):
     if not body.email or not body.password or not body.name:
@@ -76,12 +120,19 @@ async def register(body: RegisterBody):
 
 @router.post("/login")
 async def login(body: LoginBody, request: Request):
-    if not body.email or not body.password:
+    email = (body.email or "").strip().lower()
+    if not email or not body.password:
         raise HTTPException(status_code=400, detail="Missing email or password")
+    address = _client_address(request)
+    wait = _locked_for(email, address)
+    if wait:
+        minutes = max(1, round(wait / 60))
+        raise HTTPException(status_code=429, detail=f"Too many failed sign-ins. Try again in {minutes} minute"
+                                                    f"{'' if minutes == 1 else 's'}.", headers={"Retry-After": str(wait)})
 
     try:
         user = await db.query_one(
-            "SELECT id, email, name, password_hash, role, is_active, deleted_at FROM users WHERE email = $1", [body.email]
+            "SELECT id, email, name, password_hash, role, is_active, deleted_at FROM users WHERE lower(email) = $1", [email]
         )
 
         if user and user["deleted_at"] is not None:
@@ -90,10 +141,11 @@ async def login(body: LoginBody, request: Request):
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
         if not user or not _password_matches(body.password, user["password_hash"]):
+            _record_failure(email, address)
             # Unknown emails are logged without a user (the email is in details).
             await log_activity(
                 user["id"] if user else None, "login_failed",
-                details={"email": body.email[:255], "reason": "wrong password" if user else "unknown email"},
+                details={"email": email[:255], "reason": "wrong password" if user else "unknown email"},
                 request=request,
             )
             raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -103,6 +155,7 @@ async def login(body: LoginBody, request: Request):
             raise HTTPException(status_code=403, detail="Account is disabled")
 
         token = _sign_token(user["id"], user["email"], user["role"])
+        _fails.pop(f"email:{email}", None)
         await db.execute("UPDATE users SET last_login_at = NOW() WHERE id = $1", [user["id"]])
         await log_activity(user["id"], "login", request=request)
         return {"id": str(user["id"]), "email": user["email"], "name": user["name"], "role": user["role"], "token": token}
@@ -123,7 +176,13 @@ async def logout(request: Request, user: AuthUser = Depends(get_current_user)):
 async def refresh_token(body: RefreshBody):
     try:
         decoded = jwt.decode(body.token, jwt_secret(), algorithms=["HS256"])
-        return {"token": _sign_token(decoded["id"], decoded["email"], decoded["role"])}
     except Exception as error:  # noqa: BLE001
         logger.error(f"Token refresh error: {error}")
         raise HTTPException(status_code=401, detail="Invalid token")
+    # A disabled or removed account gets no new token; the role comes from the database, not the old token.
+    user = await db.query_one(
+        "SELECT id, email, role, is_active, deleted_at FROM users WHERE id::text = $1", [str(decoded.get("id"))]
+    )
+    if not user or user["is_active"] is False or user["deleted_at"] is not None:
+        raise HTTPException(status_code=401, detail="Account is disabled or removed")
+    return {"token": _sign_token(user["id"], user["email"], user["role"])}

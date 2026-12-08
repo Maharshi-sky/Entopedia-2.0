@@ -1,6 +1,6 @@
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
 from app.db.connection import db
 from app.middleware.auth import AuthUser, get_current_user, require_roles
@@ -122,6 +122,55 @@ async def list_brands():
     except Exception as error:  # noqa: BLE001
         logger.error(f"News brands error: {error}")
         raise HTTPException(status_code=500, detail="Failed to fetch news brands")
+
+
+def _terms(value) -> list[str]:
+    return [str(t).strip()[:80] for t in (value if isinstance(value, list) else []) if str(t).strip()][:10]
+
+
+@router.post("/brands", status_code=201, dependencies=[Depends(require_roles("admin"))])
+async def add_brand(request: Request, body: dict = Body(...), user: AuthUser = Depends(get_current_user)):
+    """Admins add a brand to track (it is searched from the next refresh on)."""
+    name = " ".join(str(body.get("name") or "").split())[:120]
+    if not name:
+        raise HTTPException(status_code=400, detail="name is required")
+    if await db.query_one("SELECT id FROM news_brands WHERE lower(name) = lower($1)", [name]):
+        raise HTTPException(status_code=409, detail="This brand is already tracked")
+    company = str(body.get("company") or "").strip()[:120] or None
+    brand = await db.query_one(
+        """INSERT INTO news_brands (name, about, search_terms, exclude_terms, company, requires_context, is_active,
+                                    created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, TRUE, NOW(), NOW())
+           RETURNING id, name, about, search_terms, exclude_terms, company, requires_context, is_active""",
+        [name, str(body.get("about") or "")[:500], _terms(body.get("search_terms")), _terms(body.get("exclude_terms")),
+         company, bool(body.get("requires_context"))],
+    )
+    await log_activity(user.id, "news.add_brand", resource_type="news_brand", resource_id=str(brand["id"]),
+                       details={"name": name}, request=request)
+    return brand
+
+
+@router.patch("/brands/{brand_id}", dependencies=[Depends(require_roles("admin"))])
+async def update_brand(brand_id: int, body: dict = Body(...)):
+    changes: dict = {}
+    if "is_active" in body:
+        changes["is_active"] = bool(body["is_active"])
+    for key in ("about", "company"):
+        if key in body:
+            changes[key] = str(body[key] or "").strip()[:500] or None
+    for key in ("search_terms", "exclude_terms"):
+        if key in body and isinstance(body[key], list):
+            changes[key] = _terms(body[key])
+    if "requires_context" in body:
+        changes["requires_context"] = bool(body["requires_context"])
+    if not changes:
+        raise HTTPException(status_code=400, detail="Nothing to change")
+    sets = ", ".join(f"{k} = ${i}" for i, k in enumerate(changes, 2))
+    row = await db.query_one(f"UPDATE news_brands SET {sets}, updated_at = NOW() WHERE id = $1 RETURNING id",
+                             [brand_id, *changes.values()])
+    if not row:
+        raise HTTPException(status_code=404, detail="Brand not found")
+    return {"id": brand_id, "changed": sorted(changes)}
 
 
 @router.get("/refresh", dependencies=[Depends(require_roles("admin"))])
@@ -255,6 +304,14 @@ async def save_news(news_id: str, user: AuthUser = Depends(get_current_user)):
     except Exception as error:  # noqa: BLE001
         logger.error(f"Save news error: {error}")
         raise HTTPException(status_code=500, detail="Failed to save news")
+
+
+@router.delete("/{news_id}/save")
+async def unsave_news(news_id: str, user: AuthUser = Depends(get_current_user)):
+    if not UUID_RE.match(news_id):
+        raise HTTPException(status_code=404, detail="News not found")
+    await db.execute("DELETE FROM saved_news WHERE user_id = $1 AND news_id = $2", [user.id, news_id])
+    return {"message": "News removed from saved"}
 
 
 @router.post("/{news_id}/add-to-newsletter")
