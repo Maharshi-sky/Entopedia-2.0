@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { CloudUpload, Download, FileText, Loader2, Sparkles, Trash2 } from "lucide-react";
+import { CloudUpload, Download, FileText, Loader2, RotateCw, Sparkles, Trash2 } from "lucide-react";
 import { AskForm } from "@/components/ui/AskForm";
 import { Card } from "@/components/ui/Card";
 import { TabBar } from "@/components/ui/TabBar";
@@ -73,6 +73,9 @@ function formatDate(iso: string) {
     : d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const pageCount = (d: KnowledgeDocument) => plural(d.pages ?? 0, d.fileType === "xlsx" ? "sheet" : "page");
+
 const downloadHref = (id: string) => `/api/knowledge/${id}/download`;
 
 type Uploading = { key: string; name: string; size: number; error: string | null };
@@ -82,12 +85,16 @@ function UploadIntelligence({
   uploading,
   onFiles,
   onDismiss,
+  onReindex,
+  onDelete,
   loadError,
 }: {
   documents: KnowledgeDocument[];
   uploading: Uploading[];
   onFiles: (files: File[]) => void;
   onDismiss: (key: string) => void;
+  onReindex: (doc: KnowledgeDocument) => void;
+  onDelete: (doc: KnowledgeDocument) => void;
   loadError: string | null;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -182,15 +189,39 @@ function UploadIntelligence({
                   <p className={`text-xs ${d.status === "failed" ? "text-red-600" : "text-gray-500"}`}>
                     {d.status === "failed"
                       ? d.error
-                      : [formatSize(d.size), d.pages ? `${d.pages} ${d.fileType === "xlsx" ? "sheets" : "pages"}` : null, d.chunks ? `${d.chunks} passages` : null]
+                      : [formatSize(d.size), d.pages ? pageCount(d) : null, d.chunks ? plural(d.chunks, "passage") : null]
                           .filter(Boolean)
                           .join(" · ")}
                   </p>
+                  {d.status === "indexed" && d.error && <p className="text-xs text-amber-600">{d.error}</p>}
                 </div>
                 <span className={`flex shrink-0 items-center gap-1.5 text-[0.8125rem] font-bold tracking-wider uppercase ${statusColor[d.status]}`}>
                   {d.status === "processing" && <Loader2 className="size-3.5 animate-spin" />}
                   {d.status}
                 </span>
+                {(d.status === "failed" || (d.status === "indexed" && d.error)) && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={`Re-index ${d.filename}`}
+                      title="Read the file again"
+                      onClick={() => onReindex(d)}
+                      className="flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs font-semibold text-ink transition-colors hover:bg-gray-100"
+                    >
+                      <RotateCw className="size-3.5" />
+                      <span className="hidden sm:inline">Re-index</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${d.filename}`}
+                      title="Remove (only the uploader or an admin)"
+                      onClick={() => onDelete(d)}
+                      className="grid size-8 shrink-0 place-items-center rounded-lg text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600"
+                    >
+                      <Trash2 className="size-4" strokeWidth={1.75} />
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -398,7 +429,7 @@ function AskKnowledgeHub({ documents }: { documents: KnowledgeDocument[] }) {
                         {d.filename}
                       </span>
                       <span className="shrink-0 text-xs text-gray-500">
-                        {d.pages ? `${d.pages} ${d.fileType === "xlsx" ? "sheets" : "pages"}` : ""}
+                        {d.pages ? pageCount(d) : ""}
                       </span>
                     </label>
                   </li>
@@ -519,6 +550,16 @@ export function KnowledgeHub() {
     }
   }
 
+  async function reindex(doc: KnowledgeDocument) {
+    try {
+      await clientApi(`/knowledge/documents/${doc.id}/reindex`, { method: "POST" });
+      setNotice(`Reading ${doc.filename} again…`);
+      await load();
+    } catch (error) {
+      setNotice(errorText(error, "Couldn't re-index it."));
+    }
+  }
+
   const indexed = documents.filter((d) => d.status === "indexed");
 
   return (
@@ -539,6 +580,8 @@ export function KnowledgeHub() {
           uploading={uploading}
           onFiles={(files) => void upload(files)}
           onDismiss={(key) => setUploading((prev) => prev.filter((u) => u.key !== key))}
+          onReindex={(d) => void reindex(d)}
+          onDelete={(d) => void remove(d)}
           loadError={loadError}
         />
       ) : tab === "Saved Assets" ? (

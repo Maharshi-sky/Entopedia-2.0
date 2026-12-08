@@ -18,6 +18,11 @@ pypdf==5.1.0
 openpyxl==3.1.5
 python-docx==1.1.2
 python-multipart==0.0.20
+# scanned PDFs: pages rendered to images for OCR
+pypdfium2==5.14.0
+pillow==13.0.0
+# Knowledge Hub meaning search: embeddings made on the server (downloads a ~65 MB model on first use)
+fastembed==0.9.1
 
 # test dependencies
 pytest==8.3.4

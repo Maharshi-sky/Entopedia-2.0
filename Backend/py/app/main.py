@@ -25,11 +25,25 @@ from app.routes import (  # noqa: E402
     dashboard_routes, deals_routes, deliverable_routes, notifications_routes, knowledge_routes, news_routes, papers_routes, patent_routes, pest_vision_routes,
     regulatory_routes, user_routes,
 )
+from app.services import embeddings, knowledge  # noqa: E402
 from app.utils.logger import logger  # noqa: E402
+from app.utils.tasks import spawn  # noqa: E402
 
 # SEC-01: Strict CORS Origin Allow-list
 _configured_origins = [o.strip() for o in (os.getenv("CORS_ORIGIN") or "").split(",") if o.strip()]
 ALLOWED_ORIGINS = [*_configured_origins, "http://localhost:3000", "http://localhost:3001"]
+
+
+async def _reindex_knowledge() -> None:
+    """Loads the embedding model (downloaded on first use: tens of seconds), so the first question isn't the one
+    that waits, then indexes again Knowledge Hub documents a stopped server left half-indexed. In the background."""
+    await embeddings.embed_query("warm up")
+    try:
+        count = await knowledge.reindex_interrupted()
+        if count:
+            logger.info(f"Knowledge: indexed {count} interrupted document(s) again")
+    except Exception as error:  # noqa: BLE001
+        logger.error(f"Knowledge: could not re-index interrupted documents: {error}")
 
 
 @asynccontextmanager
@@ -64,6 +78,8 @@ async def lifespan(app: FastAPI):
             await start_deal_jobs()
         except Exception as error:  # noqa: BLE001
             logger.error(f"Deal jobs could not start: {error}")
+
+        spawn(_reindex_knowledge())
 
         yield
     finally:

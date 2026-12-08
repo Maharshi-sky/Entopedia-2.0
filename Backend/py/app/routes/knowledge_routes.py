@@ -3,16 +3,18 @@ Knowledge Hub API: upload files, list and remove them, and ask questions answere
 Documents are shared by everyone with access to the Knowledge Hub module; only the uploader or an
 admin may remove one.
 """
+import mimetypes
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 
 from app.db.connection import db
 from app.middleware.auth import AuthUser, get_current_user
-from app.services import knowledge, llm
+from app.services import file_storage, knowledge, llm
 from app.services.activity import log_activity, log_ai_query
 from app.utils.logger import logger
 from app.utils.tasks import spawn
@@ -27,7 +29,20 @@ ASK_SYSTEM = """You answer questions for an R&D team using ONLY the document exc
 Each excerpt starts with a label such as [S1]. Cite every fact with that label, e.g. "... 80% efficacy [S2]".
 Never cite anything else: numbers like [114] inside the excerpts are the document's own references, not sources.
 If the excerpts do not contain the answer, say that the uploaded documents don't cover it.
+The earlier conversation, when given, only tells you what the question refers to: take facts from the excerpts.
 Be concise: a short answer, then bullet points if useful."""
+
+
+async def _recent_turns(chat_id: str | None) -> list[dict]:
+    """The chat's last few questions and answers, oldest first."""
+    if not chat_id:
+        return []
+    rows = await db.query_many(
+        """SELECT query_text AS question, response AS answer FROM ai_queries
+            WHERE chat_id::text = $1 ORDER BY created_at DESC LIMIT $2""",
+        [chat_id, knowledge.HISTORY_TURNS],
+    )
+    return list(reversed(rows))
 
 
 async def _document(document_id: str) -> dict:
@@ -46,8 +61,9 @@ async def _document(document_id: str) -> dict:
 async def list_documents():
     # A document left 'processing' by a stopped server is marked failed, so it doesn't spin forever.
     await db.execute(
-        """UPDATE knowledge_documents SET status = 'failed', error = 'interrupted (the server stopped); upload it again'
-            WHERE status = 'processing' AND created_at < NOW() - interval '30 minutes'"""
+        f"""UPDATE knowledge_documents SET status = 'failed', error = 'interrupted (the server stopped); press Re-index'
+             WHERE status = 'processing'
+               AND COALESCE(indexed_at, created_at) < NOW() - interval '{knowledge.STUCK_AFTER_MINUTES} minutes'"""
     )
     rows = await db.query_many(
         f"SELECT {DOC_COLUMNS} FROM knowledge_documents d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.created_at DESC LIMIT 500"
@@ -70,21 +86,24 @@ async def upload_document(request: Request, file: UploadFile = File(...), user: 
         raise HTTPException(status_code=400, detail="The file is empty")
 
     document_id = str(uuid.uuid4())
-    path = knowledge.upload_dir() / f"{document_id}.{file_type}"
-    path.write_bytes(data)
+    try:
+        storage_path = await file_storage.put(f"knowledge/{document_id}.{file_type}", data)
+    except Exception as error:  # noqa: BLE001
+        logger.error(f"Knowledge upload: could not store the file: {error}")
+        raise HTTPException(status_code=502, detail="Failed to store the file; try again")
     try:
         row = await db.query_one(
             """INSERT INTO knowledge_documents (id, user_id, filename, file_type, file_size, storage_path, status)
                VALUES ($1, $2, $3, $4, $5, $6, 'processing')
                RETURNING id, filename, file_type, file_size, status, created_at""",
-            [document_id, user.id, name, file_type, len(data), str(path)],
+            [document_id, user.id, name, file_type, len(data), storage_path],
         )
     except Exception as error:  # noqa: BLE001
-        path.unlink(missing_ok=True)
+        await file_storage.delete(storage_path)
         logger.error(f"Knowledge upload error: {error}")
         raise HTTPException(status_code=500, detail="Failed to save the file")
 
-    spawn(knowledge.index_document(document_id, path, file_type))
+    spawn(knowledge.index_document(document_id, storage_path, file_type, data))
     await log_activity(user.id, "knowledge.upload", resource_type="document", resource_id=document_id,
                        details={"filename": name, "size": len(data)}, request=request)
     return row
@@ -93,10 +112,28 @@ async def upload_document(request: Request, file: UploadFile = File(...), user: 
 @router.get("/documents/{document_id}/download")
 async def download_document(document_id: str):
     doc = await _document(document_id)
-    path = Path(doc["storage_path"])
-    if not path.is_file():
+    try:
+        data = await file_storage.get(doc["storage_path"])
+    except file_storage.StorageError as error:
+        logger.error(f"Knowledge download error: {error}")
+        raise HTTPException(status_code=502, detail="Could not fetch the file from storage")
+    if data is None:
         raise HTTPException(status_code=404, detail="The stored file is missing")
-    return FileResponse(path, filename=doc["filename"])
+    media_type = mimetypes.guess_type(doc["filename"])[0] or "application/octet-stream"
+    return Response(content=data, media_type=media_type,
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(doc['filename'])}"})
+
+
+@router.post("/documents/{document_id}/reindex", status_code=202)
+async def reindex_document(document_id: str, request: Request, user: AuthUser = Depends(get_current_user)):
+    """Reads the stored file again (e.g. after a failure or an interrupted upload)."""
+    doc = await _document(document_id)
+    if not await knowledge.mark_reindexing(document_id):
+        raise HTTPException(status_code=409, detail="It is being indexed right now")
+    spawn(knowledge.index_document(document_id, doc["storage_path"], doc["file_type"]))
+    await log_activity(user.id, "knowledge.reindex", resource_type="document", resource_id=document_id,
+                       details={"filename": doc["filename"]}, request=request)
+    return {"id": document_id, "status": "processing"}
 
 
 @router.delete("/documents/{document_id}")
@@ -105,7 +142,7 @@ async def delete_document(document_id: str, request: Request, user: AuthUser = D
     if user.role != "admin" and str(doc["user_id"]) != user.id:
         raise HTTPException(status_code=403, detail="Only the person who uploaded it, or an admin, can remove it")
     await db.execute("DELETE FROM knowledge_documents WHERE id::text = $1", [document_id])
-    Path(doc["storage_path"]).unlink(missing_ok=True)
+    await file_storage.delete(doc["storage_path"])
     await log_activity(user.id, "knowledge.delete", resource_type="document", resource_id=document_id,
                        details={"filename": doc["filename"]}, request=request)
     return {"deleted": document_id}
@@ -150,7 +187,9 @@ async def ask(body: dict = Body(...), user: AuthUser = Depends(get_current_user)
     if chat_id:
         await _own_chat(chat_id, user)
 
-    hits = await knowledge.search(question[:1000], limit=4, document_ids=ids)
+    turns = await _recent_turns(chat_id)
+    search_for = await knowledge.standalone_question(question[:1000], turns)
+    hits = await knowledge.search(search_for[:1000], document_ids=ids)
     if not hits:
         answer = "None of the selected documents mention this. Upload a document that covers it, or rephrase the question."
         chat_id = await _save_answer(user, chat_id, question, answer, confidence="low", tokens_used=0)
@@ -161,14 +200,17 @@ async def ask(body: dict = Body(...), user: AuthUser = Depends(get_current_user)
         return f"{h['filename']}, page {h['page']}" if h["page"] else h["filename"]
 
     excerpts = "\n\n".join(f"[S{i + 1}] ({where(h)})\n{h['content']}" for i, h in enumerate(hits))
+    earlier = f"Earlier in this conversation:\n{knowledge.history_text(turns)}\n\n" if turns else ""
+    meaning = f"\n(In full: {search_for})" if search_for != question else ""
     try:
         result = await llm.complete(
-            f"Excerpts:\n{excerpts}\n\nQuestion: {question}", system=ASK_SYSTEM, max_tokens=900, timeout_ms=240_000,
+            f"{earlier}Excerpts:\n{excerpts}\n\nQuestion: {question}{meaning}", system=ASK_SYSTEM, max_tokens=900,
+            timeout_ms=240_000,
         )
     except llm.LLMUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error))
     except httpx.TimeoutException:
-        raise HTTPException(status_code=504, detail="The local AI took too long to answer. Try a shorter, more specific question.")
+        raise HTTPException(status_code=504, detail="The AI took too long to answer. Try a shorter, more specific question.")
     except Exception as error:  # noqa: BLE001
         logger.error(f"Knowledge ask error: {error!r}")
         raise HTTPException(status_code=500, detail="Failed to answer from the documents")
@@ -177,8 +219,9 @@ async def ask(body: dict = Body(...), user: AuthUser = Depends(get_current_user)
         {"ref": f"S{i + 1}", "document_id": str(h["document_id"]), "filename": h["filename"], "page": h["page"]}
         for i, h in enumerate(hits)
     ]
-    chat_id = await _save_answer(user, chat_id, question, result.text, tokens_used=result.tokens, sources=sources)
-    return {"answer": result.text, "sources": sources, "model": result.model, "chat_id": chat_id}
+    answer = knowledge.tidy_citations(result.text)
+    chat_id = await _save_answer(user, chat_id, question, answer, tokens_used=result.tokens, sources=sources)
+    return {"answer": answer, "sources": sources, "model": result.model, "chat_id": chat_id}
 
 
 @router.get("/chats")
