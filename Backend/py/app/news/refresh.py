@@ -7,7 +7,9 @@ refresh is a row in news_refresh_runs with status 'running'.
 """
 import asyncio
 import json
+import os
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import Awaitable, Callable, Optional
 
 from app.db.connection import db
@@ -20,6 +22,8 @@ from app.news.store import (
     active_brand_names, assign_clusters, known_images, load_brands, pending_image_urls, refresh_source_flags,
     remove_stories, save_image, save_results, saved_stories, save_verdicts, stored_verdicts, update_story_verdicts,
 )
+from app.news.topic_news import GoogleRefused, pause_ms, search_topic, topic_countries
+from app.news.topics import TOPICS
 from app.news.types import NewsBrand, Story
 from app.utils.logger import logger
 from app.utils.tasks import spawn
@@ -39,6 +43,13 @@ class RefreshOptions:
     adhoc_brands: Optional[list[NewsBrand]] = None
     started_by: str = "cli"
     user_id: Optional[str] = None
+    # Also search the topics (app/news/topics.py) for the last min(days, TOPIC_MAX_DAYS) days.
+    topics: bool = True
+
+
+def topic_max_days() -> int:
+    """Topic news older than this comes from the backfill (python -m app.news.cli backfill), not a refresh."""
+    return int(os.getenv("NEWS_TOPIC_MAX_DAYS", "30"))
 
 
 class RefreshRunningError(Exception):
@@ -215,12 +226,16 @@ async def start_refresh(options: RefreshOptions) -> tuple[dict, asyncio.Task]:
         dropped = 0
         with_image = 0
         per_brand: dict[str, dict] = {}
+        per_topic: dict[str, dict] = {}
         saved = 0
+        countries = topic_countries() if options.topics else []
+        topic_jobs = [(t, c) for t in TOPICS for c in countries]
+        total = len(brands) + len(topic_jobs)
 
         async def progress(done: int, current: Optional[str]) -> None:
             await db.execute(
                 "UPDATE news_refresh_runs SET notes = COALESCE(notes, '{}'::jsonb) || jsonb_build_object('progress', $2::jsonb) WHERE id = $1",
-                [run["id"], json.dumps({"done": done, "total": len(brands), "current": current, "saved": saved})],
+                [run["id"], json.dumps({"done": done, "total": total, "current": current, "saved": saved})],
             )
 
         try:
@@ -241,14 +256,43 @@ async def start_refresh(options: RefreshOptions) -> tuple[dict, asyncio.Task]:
                 # Save each brand as it finishes: the feed fills in during a long refresh, and a refresh that is
                 # stopped part way keeps the brands it finished.
                 saved += await save_results({brand.name: results[brand.name]}, options.country)
-            await progress(len(brands), None)
+
+            # Topic news for the last few days (older topic news comes from the backfill).
+            end = date.today() + timedelta(days=1)
+            start = end - timedelta(days=min(options.days, topic_max_days()) + 1)
+            google_refused = False
+            for j, (topic, country) in enumerate(topic_jobs):
+                label = f"{topic.name} ({country})"
+                await progress(len(brands) + j, label)
+                if google_refused:
+                    per_topic[label] = {"error": "skipped: Google refused an earlier search"}
+                    continue
+                if j:
+                    await asyncio.sleep(pause_ms() / 1000)  # Google refuses searches made close together
+                try:
+                    r = await search_topic(topic, start, end, country, ai_model, beat)
+                except GoogleRefused as error:
+                    google_refused = True
+                    per_topic[label] = {"error": f"Google refused the search ({error})"}
+                    continue
+                except Exception as error:  # noqa: BLE001
+                    logger.warning(f"News topic {label} failed: {error}")
+                    per_topic[label] = {"error": str(error)[:300]}
+                    continue
+                found += r.found
+                saved += r.saved
+                per_topic[label] = {"searches": r.searches, "found": r.found, "related": r.kept, "new": r.saved}
+                logger.info(f"News topic {label}: {r.found} found, {r.kept} related, {r.saved} new")
+            await progress(total, None)
             # One event reported by several outlets is shown once.
             await assign_clusters()
             finished = await db.query_one(
                 """UPDATE news_refresh_runs SET status = 'done', found = $2, saved = $3, dropped = $4, with_image = $5,
-                        notes = COALESCE(notes, '{}'::jsonb) || jsonb_build_object('brands', $6::jsonb), finished_at = NOW()
+                        notes = COALESCE(notes, '{}'::jsonb) || jsonb_build_object('brands', $6::jsonb, 'topics', $7::jsonb),
+                        finished_at = NOW()
                     WHERE id = $1 RETURNING *""",
-                [run["id"], found, saved, dropped, with_image if options.images else None, json.dumps(per_brand)],
+                [run["id"], found, saved, dropped, with_image if options.images else None, json.dumps(per_brand),
+                 json.dumps(per_topic)],
             )
             logger.info(f"News refresh {run['id']} done: {saved} stories saved")
             return finished
@@ -267,21 +311,30 @@ async def start_refresh(options: RefreshOptions) -> tuple[dict, asyncio.Task]:
 
 
 async def backfill_images(
-    limit: int = 500, workers: int = 4, retry_blocked: bool = False, retry_failed: bool = False
+    limit: int = 500, workers: int = 4, retry_blocked: bool = False, retry_failed: bool = False,
+    skip: Optional[list[str]] = None,
 ) -> dict:
-    """Looks up pictures for stored stories not checked yet (and, with retry_blocked, those a site refused)."""
-    urls = await pending_image_urls(limit, list(BLOCKED) if retry_blocked else None, retry_failed)
-    with_image = 0
+    """
+    Looks up pictures for stored stories not checked yet (and, with retry_blocked, those a site refused).
+    Returns the links tried (`urls`), how many got a picture, and how many failed for now (timeouts, 429, 5xx:
+    still pending, `retryLater`), of which `googleBusy` were Google itself saying "too many requests".
+    """
+    urls = await pending_image_urls(limit, list(BLOCKED) if retry_blocked else None, retry_failed, skip)
+    with_image = retry_later = google_busy = 0
 
     async def _check(url: str) -> None:
-        nonlocal with_image
+        nonlocal with_image, retry_later, google_busy
         info = await lookup(url)
         await save_image(url, info)
         if info.image:
             with_image += 1
+        if not info.image_checked:
+            retry_later += 1
+            if not info.article_url and "429" in (info.image_error or ""):
+                google_busy += 1
 
     await map_limit(urls, workers, _check)
-    return {"checked": len(urls), "withImage": with_image}
+    return {"checked": len(urls), "withImage": with_image, "retryLater": retry_later, "googleBusy": google_busy, "urls": urls}
 
 
 async def rejudge_saved(names: Optional[list[str]] = None) -> list[dict]:

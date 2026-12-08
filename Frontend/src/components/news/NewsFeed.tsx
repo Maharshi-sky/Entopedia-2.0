@@ -1,12 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
-import { ChevronDown, ExternalLink, Loader2, ThumbsDown } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  ExternalLink,
+  Loader2,
+  ThumbsDown,
+} from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { RemoteImage } from "@/components/ui/RemoteImage";
 import { dismissNews, loadNewsPage } from "@/lib/news-actions";
 import { getMe } from "@/lib/profile-actions";
-import type { NewsFeedData, NewsFilters } from "@/lib/news-data";
+import type { NewsFeedData, NewsFilters, NewsPeriod } from "@/lib/news-data";
 import {
   categories,
   categoryTone,
@@ -14,14 +23,44 @@ import {
   type CategoryFilter,
 } from "./articles";
 
-// Stories come 20 at a time ("Load more"). Filters run on the server, so they
-// cover every story, not just the ones loaded. If the server could not read
-// the first page, the feed reads it with the user's own token on load.
+// Stories come a page at a time: a page is read only when the reader asks for it (a page button, the page
+// size or a filter), never ahead. Filters run on the server, so they cover every story. If the server could
+// not read the first page, the feed reads it with the user's own token on load.
 
-const PAGE = 20;
+// The "per page" menu (the same list as NEWS_PAGE_SIZES in lib/news-data, which is server-only). The server
+// reads the first page at the default; a remembered other size is read on load.
+const PAGE_SIZES = [25, 50, 100, 200] as const;
+type PageSize = (typeof PAGE_SIZES)[number];
+const DEFAULT_PAGE_SIZE: PageSize = 25;
+const PAGE_SIZE_KEY = "entopedia.news.perPage";
+const JUMP = 10;
 
-// Shortcut buttons; every category is still in the dropdown.
-const quickFilters = categories.slice(0, 5);
+function savedPageSize(): PageSize {
+  try {
+    const n = Number(window.localStorage.getItem(PAGE_SIZE_KEY));
+    return (PAGE_SIZES as readonly number[]).includes(n) ? (n as PageSize) : DEFAULT_PAGE_SIZE;
+  } catch {
+    return DEFAULT_PAGE_SIZE; // private window, blocked storage
+  }
+}
+
+function savePageSize(size: PageSize) {
+  try {
+    window.localStorage.setItem(PAGE_SIZE_KEY, String(size));
+  } catch {
+    // Not remembered; the page still works.
+  }
+}
+
+// The tabs filter by publication date; categories are in the "Filter news" dropdown.
+const periodTabs: { value: NewsPeriod; label: string }[] = [
+  { value: "today", label: "Today" },
+  { value: "1w", label: "1 Week" },
+  { value: "1m", label: "1 Month" },
+  { value: "3m", label: "3 Months" },
+  { value: "6m", label: "6 Months" },
+  { value: "all", label: "All" },
+];
 
 type KindFilter = "all" | "brand" | "related" | "company";
 const kindLabels: Record<KindFilter, string> = {
@@ -200,51 +239,134 @@ function Select<T extends string>({
   );
 }
 
-type Filters = { category: CategoryFilter; brand: string; kind: KindFilter; source: SourceFilter };
+type Filters = { category: CategoryFilter; brand: string; kind: KindFilter; source: SourceFilter; period: NewsPeriod };
 
-/** What the page shows first: brand and category news from Indian outlets (matches the server's first page). */
-const DEFAULT_FILTERS: Filters = { category: "All News", brand: "all", kind: "all", source: "india" };
+/** What the page shows first: the last month, every outlet (matches the server's first page, DEFAULT_NEWS_FILTERS). */
+const DEFAULT_FILTERS: Filters = { category: "All News", brand: "all", kind: "all", source: "all", period: "1m" };
+
+const isDefault = (f: Filters) =>
+  f.category === DEFAULT_FILTERS.category && f.brand === DEFAULT_FILTERS.brand && f.kind === DEFAULT_FILTERS.kind &&
+  f.source === DEFAULT_FILTERS.source && f.period === DEFAULT_FILTERS.period;
 
 const toApi = (f: Filters): NewsFilters => ({
   category: f.category === "All News" ? undefined : f.category,
   brand: f.brand === "all" ? undefined : f.brand,
   kind: f.kind === "all" ? undefined : f.kind,
   source: f.source,
+  period: f.period,
 });
 
 /** Sample mode: the same filtering and paging, on the stories given. */
-function localPage(all: Article[], f: Filters, offset: number) {
+function localPage(all: Article[], f: Filters, offset: number, size: number) {
   const matching = all.filter(
     (a) =>
       (f.category === "All News" || a.category === f.category) &&
       (f.brand === "all" || a.brand === f.brand) &&
       (f.kind === "all" || a.kind === f.kind)
   );
-  return { articles: matching.slice(offset, offset + PAGE), total: matching.length };
+  return { articles: matching.slice(offset, offset + size), total: matching.length };
+}
+
+const pageButton =
+  "flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-2 text-[0.9375rem] text-gray-600 transition-colors hover:bg-gray-50 hover:text-ink disabled:pointer-events-none disabled:opacity-40 sm:px-3";
+
+/** First · « (back 10) · ‹ · page of pages · › · » (on 10) · Last. Each button reads only the page it opens. */
+function Pager({
+  page,
+  pages,
+  busy,
+  onPage,
+}: {
+  page: number;
+  pages: number;
+  busy: boolean;
+  onPage: (page: number) => void;
+}) {
+  const atStart = page <= 1;
+  const atEnd = page >= pages;
+  const go = (to: number) => onPage(Math.min(pages, Math.max(1, to)));
+  return (
+    <nav
+      aria-label="News pages"
+      className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl border border-line bg-white p-1.5"
+    >
+      <button type="button" className={`${pageButton} font-medium`} disabled={atStart || busy} onClick={() => go(1)}>
+        First
+      </button>
+      <button
+        type="button"
+        className={pageButton}
+        disabled={atStart || busy}
+        onClick={() => go(page - JUMP)}
+        aria-label={`Back ${JUMP} pages`}
+        title={`Back ${JUMP} pages`}
+      >
+        <ChevronsLeft className="size-4" />
+      </button>
+      <button
+        type="button"
+        className={pageButton}
+        disabled={atStart || busy}
+        onClick={() => go(page - 1)}
+        aria-label="Previous page"
+        title="Previous page"
+      >
+        <ChevronLeft className="size-4" />
+      </button>
+      <span className="flex shrink-0 items-center gap-1.5 px-1.5 text-[0.9375rem]" aria-current="page">
+        <span className="rounded-lg bg-brand px-3 py-1.5 font-semibold text-white tabular-nums">{page}</span>
+        <span className="whitespace-nowrap text-gray-500 tabular-nums">of {pages.toLocaleString("en-IN")}</span>
+      </span>
+      <button
+        type="button"
+        className={pageButton}
+        disabled={atEnd || busy}
+        onClick={() => go(page + 1)}
+        aria-label="Next page"
+        title="Next page"
+      >
+        <ChevronRight className="size-4" />
+      </button>
+      <button
+        type="button"
+        className={pageButton}
+        disabled={atEnd || busy}
+        onClick={() => go(page + JUMP)}
+        aria-label={`Forward ${JUMP} pages`}
+        title={`Forward ${JUMP} pages`}
+      >
+        <ChevronsRight className="size-4" />
+      </button>
+      <button type="button" className={`${pageButton} font-medium`} disabled={atEnd || busy} onClick={() => go(pages)}>
+        Last
+      </button>
+    </nav>
+  );
 }
 
 export function NewsFeed({ initial }: { initial: NewsFeedData }) {
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const [pageSize, setPageSize] = useState<PageSize>(DEFAULT_PAGE_SIZE);
+  const [page, setPage] = useState(1);
   const [items, setItems] = useState<Article[]>(
-    initial.live ? initial.articles : initial.articles.slice(0, PAGE)
+    initial.live ? initial.articles : initial.articles.slice(0, DEFAULT_PAGE_SIZE)
   );
   const [total, setTotal] = useState(initial.total);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
-  const [loadingMore, setLoadingMore] = useState(false);
-  // Only the latest request may update the list (filters can change while one is in flight).
+  // Only the latest request may update the list (a click can come while one is in flight).
   const request = useRef(0);
+  const top = useRef<HTMLDivElement>(null);
   // true = stories come from the API (server-side, or the user's token after a server failure).
   const [live, setLive] = useState(initial.live);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
 
   // A refresh on this page reloads the server data as brands finish. Show the new first page, unless the
-  // reader has filtered or loaded more (then their view stays; the new stories come with the next change).
+  // reader has filtered, paged or chosen another page size (then their view stays until they move).
   const [shown, setShown] = useState(initial);
   if (shown !== initial) {
     setShown(initial);
-    const untouched =
-      filters.category === "All News" && filters.brand === "all" && filters.kind === "all" &&
-      filters.source === "india" && items.length <= PAGE;
+    const untouched = isDefault(filters) && page === 1 && pageSize === DEFAULT_PAGE_SIZE;
     // Without server data, keep what the user's own token loaded.
     if (untouched && initial.live) {
       setLive(true);
@@ -253,60 +375,66 @@ export function NewsFeed({ initial }: { initial: NewsFeedData }) {
     }
   }
 
-  // The first page is read on the server as the service account. If that failed, read the saved stories
-  // with the signed-in user's own token, so every user still sees what earlier refreshes saved.
-  useEffect(() => {
-    if (initial.live) return;
-    const id = ++request.current;
-    startTransition(async () => {
-      const page = await loadNewsPage(toApi(DEFAULT_FILTERS), 0);
-      if (id !== request.current || !page.ok) return;
-      setLive(true);
-      setItems(page.articles);
-      setTotal(page.total);
-    });
-  }, [initial.live]);
-
-  async function fetchPage(f: Filters, offset: number) {
-    if (!live) return { ok: true as const, ...localPage(initial.articles, f, offset) };
-    return loadNewsPage(toApi(f), offset);
+  async function fetchPage(f: Filters, number: number, size: number, isLive = live) {
+    const offset = (number - 1) * size;
+    if (!isLive) return { ok: true as const, ...localPage(initial.articles, f, offset, size) };
+    return loadNewsPage(toApi(f), offset, size);
   }
 
-  function applyFilters(next: Filters) {
-    setFilters(next);
+  /** Reads one page and shows it. `scroll`: bring the top of the list into view (page buttons at the bottom). */
+  function show(f: Filters, number: number, size: PageSize, { scroll = false, isLive = live } = {}) {
     const id = ++request.current;
     startTransition(async () => {
-      const page = await fetchPage(next, 0);
+      const result = await fetchPage(f, number, size, isLive);
       if (id !== request.current) return;
-      if (!page.ok) {
-        setError(page.error);
+      if (!result.ok) {
+        setError(result.error);
         return;
       }
       setError(null);
-      setItems(page.articles);
-      setTotal(page.total);
+      setLive(isLive);
+      setFilters(f);
+      setPageSize(size);
+      setTotal(result.total);
+      // Stories removed meanwhile can leave fewer pages than the one asked for: show the last one instead.
+      const last = Math.max(1, Math.ceil(result.total / size));
+      if (number > last && result.total > 0) {
+        show(f, last, size, { scroll, isLive });
+        return;
+      }
+      setPage(Math.min(number, last));
+      setItems(result.articles);
+      if (scroll) top.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
 
-  async function loadMore() {
-    const id = request.current;
-    setLoadingMore(true);
-    const page = await fetchPage(filters, items.length);
-    setLoadingMore(false);
-    if (id !== request.current) return;
-    if (!page.ok) {
-      setError(page.error);
-      return;
-    }
-    setError(null);
-    // A refresh may have added stories meanwhile: skip any already shown.
-    const seen = new Set(items.map((a) => a.id ?? `${a.brand ?? ""}|${a.title}`));
-    setItems([...items, ...page.articles.filter((a) => !seen.has(a.id ?? `${a.brand ?? ""}|${a.title}`))]);
-    setTotal(page.total);
+  // On load: the first page came from the server at the default size. Read it again only when it must change:
+  // the server could not read it (then with the signed-in user's own token, so every user still sees what
+  // earlier refreshes saved), or this reader chose another page size before.
+  useEffect(() => {
+    const size = savedPageSize();
+    if (initial.live && size === DEFAULT_PAGE_SIZE) return;
+    show(DEFAULT_FILTERS, 1, size, { isLive: true });
+    // Once, on load; `show` reads the current state itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** A filter changed: its first page. */
+  function applyFilters(next: Filters) {
+    setFilters(next);
+    show(next, 1, pageSize);
   }
 
-  const filtered =
-    filters.category !== "All News" || filters.brand !== "all" || filters.kind !== "all" || filters.source !== "india";
+  function changePageSize(size: PageSize) {
+    savePageSize(size);
+    show(filters, 1, size);
+  }
+
+  const goTo = (number: number) => show(filters, number, pageSize, { scroll: true });
+
+  const filtered = !isDefault(filters);
+  const from = total ? (page - 1) * pageSize + 1 : 0;
+  const to = Math.min(total, (page - 1) * pageSize + items.length);
 
   // Admins can remove a story as not relevant; later refreshes then leave it out.
   const [isAdmin, setIsAdmin] = useState(false);
@@ -331,31 +459,33 @@ export function NewsFeed({ initial }: { initial: NewsFeedData }) {
     setError(null);
     setItems((prev) => prev.filter((a) => a.id !== article.id));
     setTotal((t) => Math.max(0, t - 1));
+    // Read this page again, so the next story moves up into it and the counts stay right.
+    show(filters, page, pageSize);
   }
-  const more = items.length < total;
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-3">
+      <div ref={top} className="flex scroll-mt-24 flex-wrap items-center gap-3">
         <div
           role="tablist"
-          aria-label="News category"
+          aria-label="Published within"
           className="scrollbar-none flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-line bg-white p-1.5"
         >
-          {quickFilters.map((c) => (
+          {periodTabs.map((p) => (
             <button
-              key={c}
+              key={p.value}
               type="button"
               role="tab"
-              aria-selected={c === filters.category}
-              onClick={() => applyFilters({ ...filters, category: c })}
+              aria-selected={p.value === filters.period}
+              title={p.value === "today" ? "The last 24 hours" : undefined}
+              onClick={() => applyFilters({ ...filters, period: p.value })}
               className={`shrink-0 rounded-lg px-3.5 py-2 text-[0.9375rem] transition-colors ${
-                c === filters.category
+                p.value === filters.period
                   ? "bg-brand font-semibold text-white"
                   : "text-gray-600 hover:text-ink"
               }`}
             >
-              {c}
+              {p.label}
             </button>
           ))}
         </div>
@@ -422,21 +552,23 @@ export function NewsFeed({ initial }: { initial: NewsFeedData }) {
       </div>
 
       {items.length > 0 && (
-        <div className="flex flex-col items-center gap-2 pb-4">
-          <p className="text-sm text-gray-500" aria-live="polite">
-            Showing {items.length} of {total} {total === 1 ? "story" : "stories"}
+        <div className="flex flex-col items-center gap-3 pb-4 lg:flex-row lg:justify-between">
+          <p className="flex items-center gap-2 text-sm text-gray-500 lg:w-56" aria-live="polite">
+            {pending && <Loader2 className="size-4 animate-spin text-brand" aria-hidden />}
+            Showing {from.toLocaleString("en-IN")}–{to.toLocaleString("en-IN")} of {total.toLocaleString("en-IN")}{" "}
+            {total === 1 ? "story" : "stories"}
           </p>
-          {more && (
-            <button
-              type="button"
-              onClick={loadMore}
-              disabled={loadingMore || pending}
-              className="flex items-center gap-2 rounded-lg border border-line bg-white px-5 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-brand hover:text-brand disabled:opacity-60"
-            >
-              {loadingMore && <Loader2 className="size-4 animate-spin" />}
-              {loadingMore ? "Loading…" : "Load more"}
-            </button>
-          )}
+          {pages > 1 && <Pager page={page} pages={pages} busy={pending} onPage={goTo} />}
+          <div className="flex items-center gap-2 lg:w-56 lg:justify-end">
+            <span className="text-sm text-gray-500">Per page</span>
+            <Select
+              label="Stories per page"
+              value={String(pageSize)}
+              disabled={pending}
+              onChange={(v) => changePageSize(Number(v) as PageSize)}
+              options={PAGE_SIZES.map((n) => ({ value: String(n), label: String(n) }))}
+            />
+          </div>
         </div>
       )}
     </>

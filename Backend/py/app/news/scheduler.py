@@ -1,7 +1,8 @@
 """
 Background news jobs started with the API server:
   - stories saved without a picture lookup are checked once (as main.py did on start)
-  - with NEWS_AUTO_REFRESH=true, a refresh runs on NEWS_REFRESH_CRON (default every 6 hours)
+  - with NEWS_AUTO_REFRESH=true, a refresh runs on NEWS_REFRESH_CRON (default every day at 06:00), for the
+    last NEWS_SCHEDULE_DAYS days (default 3): brands and topics. Older topic news comes from the backfill.
 """
 import asyncio
 import os
@@ -23,10 +24,15 @@ def refresh_defaults() -> dict:
     }
 
 
+def schedule_days() -> int:
+    """Days a scheduled refresh searches: a few, overlapping, so a story published late in the day is not missed."""
+    return int(os.getenv("NEWS_SCHEDULE_DAYS", "3"))
+
+
 async def _run_scheduled_refresh() -> None:
     defaults = refresh_defaults()
     try:
-        _run, task = await start_refresh(RefreshOptions(days=defaults["days"], country=defaults["country"], ai=True, images=True, started_by="schedule"))
+        _run, task = await start_refresh(RefreshOptions(days=schedule_days(), country=defaults["country"], ai=True, images=True, started_by="schedule"))
         await task
     except RefreshRunningError:
         logger.info("News: scheduled refresh skipped, one is already running")
@@ -54,7 +60,7 @@ async def start_news_jobs() -> None:
         spawn(_backfill())
 
     if os.getenv("NEWS_AUTO_REFRESH") == "true":
-        expression = os.getenv("NEWS_REFRESH_CRON") or "0 */6 * * *"
+        expression = os.getenv("NEWS_REFRESH_CRON") or "0 6 * * *"
         try:
             trigger = CronTrigger.from_crontab(expression, timezone=os.getenv("NEWS_REFRESH_TIMEZONE") or "Asia/Kolkata")
         except ValueError:

@@ -16,6 +16,9 @@ APP_CATEGORY = {
     "people & CSR": "People & Company",
     "review & opinion": "Interviews",
     "other": "Industry",
+    # topic news (app/news/topics.py)
+    "public health": "Disease",
+    "research & science": "Science",
 }
 
 

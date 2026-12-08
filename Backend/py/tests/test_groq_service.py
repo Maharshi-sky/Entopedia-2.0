@@ -73,5 +73,5 @@ class TestCallers:
             await llm.complete("hi")
 
     async def test_news_sorter_uses_groq_news_model(self, groq_env):
-        assert classifier.news_model() == "llama-3.1-8b-instant"
-        assert await classifier.ai_available() == {"ok": True, "model": "llama-3.1-8b-instant"}
+        assert classifier.news_model() == "openai/gpt-oss-20b"
+        assert await classifier.ai_available() == {"ok": True, "model": "openai/gpt-oss-20b"}

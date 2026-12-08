@@ -8,7 +8,9 @@ import { backendGet, backendUrl } from "./backend";
 // read as the service account), later pages and filter changes through the
 // loadNewsPage server action (src/lib/news-actions.ts).
 
-export const NEWS_PAGE_SIZE = 20;
+/** Stories per page: the choices in the News page's "per page" menu; the first page is read at the default. */
+export const NEWS_PAGE_SIZES = [25, 50, 100, 200] as const;
+export const NEWS_PAGE_SIZE = 25;
 
 export type NewsFilters = {
   /** App category, e.g. "Regulatory"; absent = all. */
@@ -18,10 +20,15 @@ export type NewsFilters = {
   kind?: NewsKind;
   /** "india" = Indian outlets only (the default on the News page); "all" = every outlet. */
   source?: "india" | "all";
+  /** Published within: today = the last 24 hours; absent or "all" = any date. */
+  period?: NewsPeriod;
 };
 
-/** What the News page shows before the reader changes anything. */
-export const DEFAULT_NEWS_FILTERS: NewsFilters = { source: "india" };
+export const NEWS_PERIODS = ["today", "1w", "1m", "3m", "6m", "all"] as const;
+export type NewsPeriod = (typeof NEWS_PERIODS)[number];
+
+/** What the News page shows before the reader changes anything: the last month, every outlet. */
+export const DEFAULT_NEWS_FILTERS: NewsFilters = { source: "all", period: "1m" };
 
 export type NewsPage = {
   articles: Article[];
@@ -42,6 +49,7 @@ export function newsQuery(filters: NewsFilters, offset: number, limit = NEWS_PAG
   if (filters.brand) qs.set("brand", filters.brand);
   if (filters.kind) qs.set("kind", filters.kind);
   if (filters.source === "india") qs.set("source", "india");
+  if (filters.period && filters.period !== "all") qs.set("period", filters.period);
   return `news?${qs}`;
 }
 

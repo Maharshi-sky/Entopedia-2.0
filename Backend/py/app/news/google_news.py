@@ -2,7 +2,7 @@
 import hashlib
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Optional
 from urllib.parse import quote
@@ -63,9 +63,48 @@ def parse_feed(xml: str, query: str) -> list[Story]:
     return items
 
 
+def range_url(query: str, start: date, end: date, country: str) -> str:
+    """A search for stories published from `start` up to, not including, `end` (Google's after:/before:)."""
+    hl, gl, ceid = EDITIONS[country]
+    q = f"{query} after:{start.isoformat()} before:{end.isoformat()}"
+    return f"{_google_base()}/rss/search?q={quote(q)}&hl={hl}&gl={gl}&ceid={ceid}"
+
+
+def _published_at(it: Story) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(it.published) if it.published else None
+    except ValueError:
+        return None
+
+
+def within(items: list[Story], start: datetime, end: Optional[datetime] = None) -> list[Story]:
+    """
+    Stories published from `start` (up to `end`), and stories without a date. Google does not always keep to
+    the dates asked for (with OR groups it ignores when:30d), so the feed is checked here.
+    """
+    out = []
+    for it in items:
+        at = _published_at(it)
+        if at is not None and at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if at is None or (at >= start and (end is None or at < end)):
+            out.append(it)
+    return out
+
+
 async def search_google_news(query: str, days: int, country: str) -> tuple[list[Story], str]:
     page, via = await fetch_with_fallback(search_url(query, days, country))
-    return parse_feed(page.text, query), via
+    # A day's slack for time zones; anything older than that was not asked for.
+    since = datetime.now(timezone.utc) - timedelta(days=days + 1)
+    return within(parse_feed(page.text, query), since), via
+
+
+async def search_range(query: str, start: date, end: date, country: str) -> tuple[list[Story], str]:
+    """Stories published from `start` up to `end` (a day's slack either side for time zones)."""
+    page, via = await fetch_with_fallback(range_url(query, start, end, country))
+    lo = datetime.combine(start, datetime.min.time(), timezone.utc) - timedelta(days=1)
+    hi = datetime.combine(end, datetime.min.time(), timezone.utc) + timedelta(days=1)
+    return within(parse_feed(page.text, query), lo, hi), via
 
 
 def _escape_re(s: str) -> str:

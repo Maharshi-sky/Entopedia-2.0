@@ -26,7 +26,7 @@ CATEGORIES = [
 
 
 def news_model() -> str:
-    """The model used for sorting: GROQ_NEWS_MODEL, else llama-3.1-8b-instant."""
+    """The model used for sorting: GROQ_NEWS_MODEL, else openai/gpt-oss-20b."""
     return groq.news_model()
 
 

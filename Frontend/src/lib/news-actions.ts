@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import { updateTag } from "next/cache";
 import { backendUrl } from "./backend";
 import { DEMO_SESSION, SESSION_COOKIE } from "./session";
-import { newsQuery, toNewsPage, type NewsFilters, type NewsPage } from "./news-data";
+import { NEWS_PAGE_SIZE, NEWS_PAGE_SIZES, NEWS_PERIODS, newsQuery, toNewsPage, type NewsFilters, type NewsPage, type NewsPeriod } from "./news-data";
 
 // Server actions for the News page's refresh control (admins only). They call the Entopedia API
 // with the signed-in user's own token, so the API's admin check applies.
@@ -96,12 +96,13 @@ export async function startNewsRefresh(options: { days: number; country: string 
 }
 
 /**
- * One page of stories for the News page ("Load more", or a filter change),
- * read with the signed-in user's token.
+ * One page of stories for the News page (a page button, the page size, or a filter change),
+ * read with the signed-in user's token. `limit` is one of NEWS_PAGE_SIZES (anything else: the default).
  */
 export async function loadNewsPage(
   filters: NewsFilters,
-  offset: number
+  offset: number,
+  limit: number = NEWS_PAGE_SIZE
 ): Promise<({ ok: true } & NewsPage) | { ok: false; error: string }> {
   // Arguments come from the browser: keep them to known shapes.
   const clean: NewsFilters = {
@@ -109,10 +110,12 @@ export async function loadNewsPage(
     brand: typeof filters?.brand === "string" ? filters.brand.slice(0, 120) : undefined,
     kind: filters?.kind === "brand" || filters?.kind === "related" || filters?.kind === "company" ? filters.kind : undefined,
     source: filters?.source === "all" ? "all" : "india",
+    period: NEWS_PERIODS.includes(filters?.period as NewsPeriod) ? filters.period : undefined,
   };
   const start = Number.isInteger(offset) && offset >= 0 && offset <= 100_000 ? offset : 0;
+  const size = (NEWS_PAGE_SIZES as readonly number[]).includes(limit) ? limit : NEWS_PAGE_SIZE;
   try {
-    const res = await call<unknown>(newsQuery(clean, start));
+    const res = await call<unknown>(newsQuery(clean, start, size));
     if (res.status !== 200) return { ok: false, error: errorOf(res.body, res.status) };
     return { ok: true, ...toNewsPage(res.body) };
   } catch (error) {

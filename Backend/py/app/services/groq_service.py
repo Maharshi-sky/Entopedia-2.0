@@ -4,7 +4,7 @@ Groq (hosted models, OpenAI-compatible API): every AI feature of the API runs th
 Models come from the environment because Groq retires models often:
 
   GROQ_MODEL          assistant, summaries, claims      (default openai/gpt-oss-120b)
-  GROQ_NEWS_MODEL     news sorting, many small calls    (default llama-3.1-8b-instant)
+  GROQ_NEWS_MODEL     news sorting, many small calls    (default openai/gpt-oss-20b)
   GROQ_VISION_MODEL   Pest Vision, reads photos          (default qwen/qwen3.8-27b)
 
 JSON answers use Groq's json_object mode (works on every model) with the schema written into the system
@@ -33,7 +33,7 @@ def default_model() -> str:
 
 
 def news_model() -> str:
-    return os.getenv("GROQ_NEWS_MODEL") or "llama-3.1-8b-instant"
+    return os.getenv("GROQ_NEWS_MODEL") or "openai/gpt-oss-20b"
 
 
 def vision_model() -> str:

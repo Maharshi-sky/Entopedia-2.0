@@ -17,7 +17,10 @@ from app.utils.range import clamp_int
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
 LIST_COLUMNS = """id, title, source, category, published_date, ai_summary, url, created_at,
-  origin, brand, kind, source_category, article_url, image_url, country"""
+  origin, brand, kind, topic, source_category, article_url, image_url, country"""
+
+# The News page's date tabs ("today" = the last 24 hours). Anything else, or "all", = no date limit.
+PERIODS = {"today": "24 hours", "1w": "7 days", "1m": "1 month", "3m": "3 months", "6m": "6 months"}
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
@@ -28,6 +31,7 @@ async def list_news(
     limit: int | str | None = None, offset: int | str | None = None,
     category: str | None = None, brand: str | None = None, kind: str | None = None,
     origin: str | None = None, saved_only: str | None = None, source: str | None = None,
+    period: str | None = None,
     user: AuthUser = Depends(get_current_user),
 ):
     """
@@ -36,6 +40,7 @@ async def list_news(
 
     kind: brand | related | company. Without it, brand and related stories (company news only on request).
     source: india = Indian outlets only.
+    period: today (last 24 hours) | 1w | 1m | 3m | 6m | all (default) — by published date.
     """
     try:
         limit_v = clamp_int(limit, 50, 1, 500)
@@ -59,30 +64,43 @@ async def list_news(
             where.append("(origin <> 'google_news' OR source_in)")
         if origin in ("google_news", "manual"):
             add("origin = ?", origin)
+        if period in PERIODS:
+            add("published_date > NOW() - ?::text::interval", PERIODS[period])
         if saved_only == "true":
             add("id IN (SELECT news_id FROM saved_news WHERE user_id = ?)", user.id)
 
         filter_sql = f" WHERE {' AND '.join(where)}" if where else ""
         group = "COALESCE(CASE WHEN origin = 'google_news' THEN COALESCE(cluster_key, headline_key) END, id::text)"
 
+        # The brands and outlets are gathered only for the page's stories (p), in one pass over the filtered rows
+        # (agg). A subquery per story scanned every filtered row again for each one: seconds per page over ~30k.
         news = await db.query_many(
-            f"""WITH f AS (SELECT {LIST_COLUMNS}, {group} AS grp FROM news{filter_sql}),
+            f"""WITH f AS MATERIALIZED (SELECT {LIST_COLUMNS}, {group} AS grp FROM news{filter_sql}),
                   g AS (
-                    SELECT DISTINCT ON (grp) f.*,
-                           (SELECT json_agg(DISTINCT jsonb_build_object('brand', x.brand, 'kind', x.kind))
-                              FROM f x WHERE x.grp = f.grp AND x.brand IS NOT NULL) AS brands,
-                           (SELECT json_agg(DISTINCT jsonb_build_object('source', x.source, 'url', COALESCE(x.article_url, x.url)))
-                              FROM f x WHERE x.grp = f.grp AND x.source IS DISTINCT FROM f.source) AS more_sources
-                      FROM f
+                    SELECT DISTINCT ON (grp) f.* FROM f
                      ORDER BY grp, (kind = 'brand') DESC NULLS LAST, (image_url IS NOT NULL) DESC, published_date DESC NULLS LAST
+                  ),
+                  p AS (
+                    SELECT * FROM g ORDER BY published_date DESC NULLS LAST, created_at DESC
+                     LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
+                  ),
+                  agg AS (
+                    SELECT grp,
+                           json_agg(DISTINCT jsonb_build_object('brand', brand, 'kind', kind)) FILTER (WHERE brand IS NOT NULL) AS brands,
+                           json_agg(DISTINCT jsonb_build_object('source', source, 'url', COALESCE(article_url, url))) AS outlets
+                      FROM f WHERE grp IN (SELECT grp FROM p) GROUP BY grp
                   )
-             SELECT {LIST_COLUMNS}, brands, more_sources FROM g
-              ORDER BY published_date DESC NULLS LAST, created_at DESC
-              LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}""",
+             SELECT {', '.join('p.' + c.strip() for c in LIST_COLUMNS.split(','))}, agg.brands, agg.outlets
+               FROM p LEFT JOIN agg USING (grp)
+              ORDER BY p.published_date DESC NULLS LAST, p.created_at DESC""",
             [*params, limit_v, offset_v],
         )
-        for n in news:  # the brand the story is about first, then related ones
+        for n in news:
+            # the brand the story is about first, then related ones
             n["brands"] = sorted(n.get("brands") or [], key=lambda b: (b.get("kind") != "brand", b.get("brand") or ""))
+            # the same event from the other outlets
+            others = [o for o in (n.pop("outlets", None) or []) if o.get("source") != n.get("source")]
+            n["more_sources"] = others or None
         total = await db.query_one(f"SELECT COUNT(DISTINCT {group})::int AS count FROM news{filter_sql}", params)
 
         return {"data": news, "pagination": {"limit": limit_v, "offset": offset_v, "total": total["count"] if total else 0}}

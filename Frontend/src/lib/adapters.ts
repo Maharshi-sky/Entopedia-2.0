@@ -195,7 +195,9 @@ export function toArticles(raw: unknown): Article[] {
         ? `Pest-control news related to ${related.join(", ")}`
         : company.length
           ? `Company news (owner of ${company.join(", ")})`
-          : "";
+          : str(n.topic)
+            ? `${str(n.topic)} news`
+            : "";
     // The same event from other outlets (GET /news groups them).
     const moreSources = Array.isArray(n.more_sources)
       ? (n.more_sources as Array<{ source?: unknown; url?: unknown }>)

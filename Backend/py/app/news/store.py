@@ -210,10 +210,51 @@ async def save_results(results: dict[str, dict], country: str) -> int:
     return written
 
 
-async def pending_image_urls(limit: int, retry_blocked_codes: Optional[list[int]] = None, retry_all: bool = False) -> list[str]:
+TOPIC_KEY = "topic"  # topic stories: one row per headline, whichever topic found it first
+
+
+def topic_story_key(title: str) -> str:
+    return story_key(TOPIC_KEY, title)
+
+
+async def save_topic_stories(items: list[Story], topic: str, country: str) -> int:
+    """
+    Saves topic stories (kind 'related', no brand) that are not saved yet. A headline already saved under
+    another topic keeps that row. Pictures are looked up later (backfill_images). Returns the rows added.
+    """
+    if not items:
+        return 0
+    result = await db.execute(
+        f"""INSERT INTO news (origin, story_key, brand, kind, topic, title, source, url, published_date, search_query,
+                              source_category, category, country, source_in, image_checked)
+            SELECT '{ORIGIN}', k, NULL, 'related', $1, t, s, u, p::timestamptz, q, sc, c, $2, si, FALSE
+              FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[],
+                          $10::text[], $11::boolean[]) AS x(k, t, s, u, p, q, sc, c, si)
+            ON CONFLICT (story_key) DO NOTHING""",
+        [
+            topic, country,
+            [topic_story_key(it.title) for it in items],
+            [_cut(it.title, 500) for it in items],
+            [_cut(it.publisher, 255) for it in items],
+            [it.url for it in items],
+            [it.published for it in items],
+            [it.query for it in items],
+            [it.category or "other" for it in items],
+            [app_category(it.category) for it in items],
+            [is_indian_source(it.publisher, None) for it in items],
+        ],
+    )
+    match = re.search(r"\d+\s*$", result or "")
+    return int(match.group()) if match else 0
+
+
+async def pending_image_urls(
+    limit: int, retry_blocked_codes: Optional[list[int]] = None, retry_all: bool = False, skip: Optional[list[str]] = None,
+) -> list[str]:
     """
     Story links whose picture still needs a look. With retry_blocked_codes, also those a site refused with one
-    of these codes; with retry_all, every story that has no picture.
+    of these codes; with retry_all, every story that has no picture. `skip`: links already tried in this run
+    (a temporary failure leaves a story pending, and it would otherwise come back first in every batch).
     """
     if retry_all:
         retry = "."
@@ -227,9 +268,10 @@ async def pending_image_urls(limit: int, retry_blocked_codes: Optional[list[int]
               SELECT url, max(published_date) AS latest FROM news
                WHERE origin = '{ORIGIN}' AND url IS NOT NULL
                  AND (NOT image_checked OR ($2::text IS NOT NULL AND image_url IS NULL AND coalesce(image_error, '-') ~ $2::text))
+                 AND NOT (url = ANY($3::text[]))
                GROUP BY url
             ) pending ORDER BY latest DESC NULLS LAST LIMIT $1""",
-        [limit, retry],
+        [limit, retry, list(skip or [])],
     )
     return [r["url"] for r in rows]
 
@@ -281,14 +323,17 @@ async def assign_clusters(days: int = 90) -> int:
     for r in rows:
         tokens = headline_tokens(r["title"])
         at = r["published_date"]
-        match = next(
-            (
-                c for c in reversed(clusters)
-                if at is not None and c["at"] is not None and abs((at - c["at"]).total_seconds()) <= 4 * 86400
-                and same_event(tokens, c["tokens"])
-            ),
-            None,
-        )
+        match = None
+        if at is not None:
+            # Clusters are started in date order, so the search stops at the first one over 4 days older.
+            for c in reversed(clusters):
+                if c["at"] is None:
+                    continue
+                if (at - c["at"]).total_seconds() > 4 * 86400:
+                    break
+                if same_event(tokens, c["tokens"]):
+                    match = c
+                    break
         if match:
             match["tokens"] |= tokens
             key = match["key"]
@@ -297,8 +342,13 @@ async def assign_clusters(days: int = 90) -> int:
             clusters.append({"key": key, "tokens": set(tokens), "at": at})
         if r["cluster_key"] != key:
             changes.append((r["id"], key))
-    for story_id, key in changes:
-        await db.execute("UPDATE news SET cluster_key = $2 WHERE id::text = $1", [story_id, key])
+    for i in range(0, len(changes), 1000):
+        part = changes[i : i + 1000]
+        await db.execute(
+            """UPDATE news n SET cluster_key = x.k FROM unnest($1::text[], $2::text[]) AS x(id, k)
+                WHERE n.id::text = x.id""",
+            [[c[0] for c in part], [c[1] for c in part]],
+        )
     return len(changes)
 
 
