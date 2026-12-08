@@ -11,6 +11,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.db.connection import db
+from app.services.product_pests import infer_target_pests
 from app.utils.logger import logger
 
 
@@ -149,7 +150,7 @@ async def _scrape_amazon_search(keyword: str, default_format: str, default_pests
                 id=f"amz-{asin}", brand=brand, name=title[:140], active_ingredient=active_ingredient, format=fmt,
                 price=price or 149, pack_size=pack_size,
                 claims=[f"Verified Amazon.in listing ({asin})", f"Format: {fmt} · {pack_size}"],
-                target_pests=default_pests, image_url=img_src, product_link=product_link,
+                target_pests=list(dict.fromkeys([*default_pests, *infer_target_pests(title)])), image_url=img_src, product_link=product_link,
             ))
     except Exception as err:  # noqa: BLE001
         logger.error(f'Error scraping Amazon keyword "{keyword}": {err}')

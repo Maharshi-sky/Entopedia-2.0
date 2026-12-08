@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from app.db.connection import db
 from app.middleware.auth import AuthUser, get_current_user, get_current_user_optional
 from app.services.activity import log_ai_query
+from app.services.product_pests import infer_target_pests
 from app.services import groq_service as groq
 from app.services.groq_service import groq_service
 from app.utils.logger import logger
@@ -265,17 +266,11 @@ async def _run_model(pure_base64: str, vision: dict) -> tuple[dict, str]:
     }
     if identified:
         profile = SPECIES_PROFILES[species]
-        try:
-            related_products = await db.query_many(
-                "SELECT id, brand, name, active_ingredient, format, price, pack_size, product_link, image_url FROM competitor_products LIMIT 4"
-            )
-        except Exception:  # noqa: BLE001
-            related_products = []
         return {
             **base, "is_pest": True, "in_library": True, "needs_review": level != "high",
             "species": profile["species"], "common_name": profile["common_name"], "pest_type": profile["pest_type"],
             "similar_species": profile["similar_species"], "biology": profile["biology"],
-            "recommended_actives": profile["recommended_actives"], "related_products": related_products,
+            "recommended_actives": profile["recommended_actives"],
         }, "identified"
     if unlisted:
         other = str(reply.get("other_name") or "an unlisted pest").strip()[:80]
@@ -294,6 +289,58 @@ async def _run_model(pure_base64: str, vision: dict) -> tuple[dict, str]:
         **base, "is_pest": False, "in_library": False, "needs_review": False,
         "species": None, "common_name": None, "message": message,
     }, outcome
+
+
+RELATED_PRODUCTS = 4
+
+
+def pick_products(rows: list[dict], pest_type: str, limit: int = RELATED_PRODUCTS) -> list[dict]:
+    """From products tagged for `pest_type` (already ranked by the query): drop those whose name is about other
+    pests only (a cockroach gel mis-tagged for rats), list the ones whose name says this pest first, and show
+    each product name once."""
+    named, general, seen = [], [], set()
+    for row in rows:
+        key = " ".join(str(row.get("name") or "").lower().split())
+        if not key or key in seen:
+            continue
+        pests = infer_target_pests(row.get("name") or "")
+        if pests and pest_type not in pests:
+            continue
+        seen.add(key)
+        (named if pest_type in pests else general).append(row)
+    return (named + general)[:limit]
+
+
+async def related_products(profile: dict) -> list[dict]:
+    """Products in our library made for this pest type (competitor_products.target_pests). Those named for it
+    come first, then those with one of the recommended actives, then those with a photo and a price. Empty when
+    none target it: the page then says so rather than showing products for other pests."""
+    actives = [a for a in profile.get("recommended_actives") or [] if a]
+    try:
+        rows = await db.query_many(
+            """SELECT id, brand, name, active_ingredient, format, price, pack_size, product_link, image_url
+                 FROM competitor_products p
+                WHERE EXISTS (SELECT 1 FROM unnest(p.target_pests) t WHERE lower(t) = lower($1))
+                ORDER BY EXISTS (SELECT 1 FROM unnest($2::text[]) a
+                                  WHERE p.active_ingredient ILIKE '%' || a || '%') DESC,
+                         (p.image_url IS NOT NULL) DESC, (coalesce(p.price, 0) > 0) DESC, p.name
+                LIMIT 60""",
+            [profile["pest_type"], actives],
+        )
+    except Exception as error:  # noqa: BLE001 -- the identification still shows without products
+        logger.warning(f"Pest Vision: related products failed: {error}")
+        return []
+    return pick_products(rows, profile["pest_type"])
+
+
+async def with_products(result: dict) -> dict:
+    """Adds today's matching products to an identified result. Never taken from a saved answer, so a product
+    list is always current (and older answers that stored unrelated products are corrected)."""
+    result = {k: v for k, v in result.items() if k != "related_products"}
+    profile = SPECIES_PROFILES.get(result.get("species") or "")
+    if result.get("in_library") and profile:
+        result["related_products"] = await related_products(profile)
+    return result
 
 
 @router.post("/identify")
@@ -343,6 +390,7 @@ async def identify_pest(body: dict = Body(...), user: AuthUser | None = Depends(
     identification_id = str(uuid.uuid4())
     now = datetime.now(UTC)
     result = {**result, "id": identification_id, "identified_at": now.isoformat(), **cached}
+    result = await with_products(result)
     label = result.get("species") or result.get("common_name") or outcome
     await log_ai_query(
         user.id if user else None, ["pest-vision"], f"[Pest Vision · Identify] {filename}",
@@ -351,7 +399,8 @@ async def identify_pest(body: dict = Body(...), user: AuthUser | None = Depends(
         confidence=result["confidence_level"],
     )
     try:
-        stored = {k: v for k, v in result.items() if k not in ("id", "identified_at", "cached", "first_identified_at")}
+        stored = {k: v for k, v in result.items()
+                  if k not in ("id", "identified_at", "cached", "first_identified_at", "related_products")}
         await db.execute(
             """INSERT INTO pest_identifications
                  (id, user_id, photo_url, identified_species, confidence, identified_at,
@@ -468,10 +517,10 @@ async def pest_history_entry(identification_id: str, user: AuthUser = Depends(ge
                 "recommended_actives": profile["recommended_actives"]} if profile else
                {"species": None, "common_name": row["identified_species"], "message": "No details were stored for this identification."}),
         }
-    return {
+    return await with_products({
         **result, "id": str(row["id"]), "identified_at": row["identified_at"].isoformat(),
         "filename": row["photo_url"], "thumbnail": row.get("thumbnail"), "cached": False,
-    }
+    })
 
 
 @router.delete("/history/{identification_id}")

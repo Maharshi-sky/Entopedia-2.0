@@ -518,6 +518,16 @@ function Identify({ opened }: { opened?: OpenedIdentification | null }) {
                     </div>
                   </Card>
                 )}
+                {result.related_products && result.related_products.length === 0 && (
+                  <Card className="p-4">
+                    <h3 className="text-xs font-semibold tracking-wider text-gray-500 uppercase">
+                      Commercial Formulations Targeting This Pest
+                    </h3>
+                    <p className="mt-2 text-sm text-gray-500">
+                      No product in our library is listed for {result.pest_type ? `pest type “${result.pest_type}”` : "this pest"} yet.
+                    </p>
+                  </Card>
+                )}
               </>
             ) : null}
           </div>

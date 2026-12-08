@@ -3,6 +3,7 @@ import re
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from app.db.connection import db
+from app.services.product_pests import with_inferred
 from app.middleware.auth import get_current_user
 from app.utils.logger import logger
 
@@ -89,7 +90,8 @@ async def create_product(body: dict = Body(...)):
         currency = body.get("currency", "INR")
         claims = body.get("claims", [])
         image_url = body.get("image_url")
-        target_pests = body.get("target_pests", [])
+        # none given: read them from the name, so Pest Vision can suggest the product
+        target_pests = with_inferred(body.get("target_pests"), name)
         pack_size = body.get("pack_size", "")
         product_link = body.get("product_link")
 
