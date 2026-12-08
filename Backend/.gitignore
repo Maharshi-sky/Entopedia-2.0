@@ -11,6 +11,8 @@ dist/
 *.swo
 *~
 uploads/
+# downloaded embedding models (fastembed)
+.cache/
 .env.test
 coverage/
 

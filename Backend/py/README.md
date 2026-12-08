@@ -47,12 +47,24 @@ python -m venv .venv
 pip install -r requirements.txt
 
 copy ..\.env.example ..\.env      # same .env file as the TypeScript backend (keep it out of zips)
-uvicorn app.main:app --reload --port 4000
 ```
 
 macOS/Linux: `source .venv/bin/activate` and `cp ../.env.example ../.env`.
 
-The port must be 4000 (the frontend's `ENTOPEDIA_API_URL`); plain `uvicorn app.main:app` would use 8000.
+### Starting the API
+
+| Where | Command |
+|---|---|
+| Windows | `.\run.ps1` (uses `.venv`'s Python even when the venv is not activated) |
+| macOS / Linux / a server | `.venv/bin/python main.py` (or `python main.py` with the venv activated) |
+
+Both run `main.py`, which restarts the API on code changes; add `--no-reload` to turn that off. Port, host and log
+level come from `Backend/.env`: `PORT` (default 4000, the frontend's `ENTOPEDIA_API_URL`), `HOST` (default
+127.0.0.1; 0.0.0.0 when `NODE_ENV=production`), `LOG_LEVEL` (default info). With `NODE_ENV=production` it never
+reloads.
+
+Plain `python main.py` without the venv runs the system Python and stops with `No module named 'asyncpg'`.
+`uvicorn app.main:app --reload --port 4000` still works the same, from the venv.
 
 CLI equivalents of the original `npm run` scripts:
 
